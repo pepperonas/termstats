@@ -644,6 +644,17 @@ service with autostart; program NAMES may be logged; three tiers from the data.
   `favourite()` = best match among "ja…" within the budget; a desktop counts as mobile only with
   `remote_from` (an existing laptop reaches it from the road). If the cheapest "with reserve"
   is the SAME machine, its price comes from the offer too - offer against list price contradicted itself.
+- **Test and build times (2026-12-22, user request):** `examples/job_times.py record`, launchd agent
+  `io.celox.termstats.jobs` (plist local, log `~/Library/Logs/termstats-jobs.log`), record in
+  `~/.local/state/termstats/jobs/YYYY-MM-DD.tsv`; after editing the file
+  `launchctl kickstart -k gui/$(id -u)/io.celox.termstats.jobs`. The daily report imports it for the
+  section "Tests und Builds"; no record = no section. Pins: `tests/test_job_times.py`.
+  Processor time comes from `proc_pid_rusage` v1 INCLUDING finished children (`ps -S` does nothing on
+  macOS; vitest forks one process per test file, so the live tree alone showed 6 s instead of 1200 s).
+  Gradle works in a daemon that is nobody's child - its time is split among the running Gradle clients.
+  `factors()` gives a range on purpose: cautious = only computing gets faster, hopeful = while
+  load > cores the whole wait scales with the multi-core score. Stuck runs (>= 5 min, < 0.05 cores)
+  gain nothing. Swapping is not modelled. Control: a 12 s test took 88 s at load ~100, recorded 85 s.
 
 ## Releases (0.9.1)
 

@@ -39,6 +39,12 @@ import sys
 import tempfile
 from email.message import EmailMessage
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+try:
+    import job_times                    # tests and builds, when its recorder runs (see job_times.py)
+except ImportError:
+    job_times = None                    # this file copied alone: the report comes without that section
+
 COLUMNS = ["ts", "n", "gap_s", "cpu_avg", "cpu_p95", "cpu_max", "busy_avg", "busy_max", "single", "mem_avg_mb",
            "mem_max_mb", "demand_mb", "swap_mb", "pressure", "gpu_avg", "gpu_max", "disk_used_gb", "disk_total_gb",
            "read_mb", "write_mb", "rx_mb", "tx_mb", "ac", "battery", "thermal", "displays", "top_cpu", "top_mem"]
@@ -539,7 +545,7 @@ def configure(catalogue, wish):
         return {"ram_gb": ram, "ssd_gb": ssd, "price_eur": variant["base_price_eur"] + rams[ram] + ssds[ssd] + offer - listed}
 
     display = wish.get("display_eur") or 0
-    return {"form": "desktop" if device.get("form") == "desktop" else "laptop", "list_eur": listed, "display_eur": display, "total_eur": offer + display,
+    return {"single": chip.get("single"), "form": "desktop" if device.get("form") == "desktop" else "laptop", "list_eur": listed, "display_eur": display, "total_eur": offer + display,
             "name": f'{device["vendor"]} {device["name"]}', "chip": chip["name"], "multi": chip.get("multi"), "gpu": chip.get("gpu"),
             "display_inch": device.get("display_inch"), "note": wish.get("note", ""),
             **build(wish["ram_gb"], wish["ssd_gb"]),
@@ -770,6 +776,112 @@ def candidates_plain(wishes):
     return "\n".join(out + common_notes(wishes["items"][0][1]))
 
 
+# ----------------------------------------------------------------- tests and builds
+#
+# From the record of job_times.py: how long tests and builds kept you waiting, and what the
+# wished-for machines would change. Nothing of it appears while that recorder has not run.
+
+UPGRADE_DAYS = 14
+UPGRADE_MIN_S = 3600          # less waiting on record than this says nothing about another machine
+
+
+def span(seconds):
+    minutes = int(round(seconds / 60))
+    return f"{minutes // 60} h {minutes % 60:02d} min" if minutes >= 60 else f"{minutes} min" if minutes else f"{de(seconds, 0)} s"
+
+
+def between(low, high, text):
+    a, b = text(min(low, high)), text(max(low, high))
+    return a if a == b else f"{a} bis {b}"
+
+
+def current_chip(catalogue, machine):
+    chip, ncpu = machine.get("chip", ""), machine.get("ncpu")
+    return next((c for c in catalogue["chips"].values() if chip and c["name"].startswith(chip + " (") and f"({ncpu} CPU" in c["name"]), None)
+
+
+def waiting(day, data, wishes):
+    """The section's content; None without a record of runs for that day."""
+    jobs = job_times.read_jobs(day) if job_times else []
+    if not jobs:
+        return None
+    s, since = job_times.summary(jobs), job_times.since()
+    longest = s["longest"]
+    first = since and since.date() == day
+    facts = [
+        ("Läufe", f'{s["runs"]}, davon {s["tests"]} Tests und {s["runs"] - s["tests"]} Builds' + (f' (erfasst seit {since:%H:%M} Uhr)' if first else "")),
+        ("Wartezeit", f'{span(s["covered"])}, in denen mindestens ein Test oder Build lief'),
+        ("Aufsummiert", f'{span(s["wall"])} über alle Sitzungen (Tests {span(s["wall_test"])}, Builds {span(s["wall"] - s["wall_test"])}); bis zu {s["most"]} gleichzeitig'),
+        ("Stau", f'{de(100 * s["crowded"], 0)} % dieser Zeit wollten mehr Prozesse rechnen, als Kerne da sind'),
+        ("Rechenzeit", f'{span(s["cpu"])}, im Mittel {de(s["cpu"] / s["wall"])} Kerne je Lauf'),
+        ("Längster Lauf", f'{span(longest["wall_s"])}: {longest["tool"]} in {longest["project"]}'),
+        ("Projekte", ", ".join(f"{name} {span(sec)}" for name, sec in s["projects"])),
+        ("Werkzeuge", ", ".join(f"{name} {span(sec)}" for name, sec in s["tools"])),
+    ]
+    if s["stuck"]:
+        facts.insert(4, ("Hänger", f'{s["stuck"]} Läufe standen fast still ({span(s["stuck_s"])}); daran ändert ein schnellerer Rechner nichts'))
+    rows, notes, days = [], [], 0
+    try:
+        now = current_chip(json.loads(catalogue_path().read_text(encoding="utf-8")), data["machine"]) if data else None
+        history = [job_times.read_jobs(day - dt.timedelta(days=i)) for i in range(UPGRADE_DAYS)]
+        enough = sum(job_times.covered(jobs_then) for jobs_then in history) >= UPGRADE_MIN_S
+        if wishes and not enough:
+            facts.append(("Anderer Rechner", "Der Vergleich folgt, sobald eine Stunde Wartezeit erfasst ist."))
+        for spec, _a in wishes["items"] if wishes and enough else []:
+            if now and now.get("single") and now.get("multi") and spec.get("single") and spec.get("multi"):
+                u = job_times.upgrade(history, now, spec, data["machine"]["ncpu"])
+                days = u["days"]
+                rows.append([f'{spec["name"]}, {spec["chip"]}, {spec["ram_gb"]} GB', between(*u["there"], span), between(*u["saved"], span),
+                             between(*u["saved_all"], span), between(*(100 * g for g in u["gain"]), lambda v: f"{de(v, 0)} %")])
+                here = u["here"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"daily-report: no comparison of test and build times ({error})", file=sys.stderr)
+        rows = []
+    if rows:
+        notes = [f'Mittel aus {days} {"Tag" if days == 1 else "Tagen"} mit Läufen; auf diesem Rechner {span(here)} Wartezeit je Tag.'
+                 + (" Mit so wenigen Tagen ist das nur ein erster Anhalt." if days < 5 else ""),
+                 "Untere Zahl: nur die Rechenzeit wird kürzer, Warten bleibt. Obere Zahl: auch das Anstehen im Stau schrumpft mit der Leistung aller Kerne. "
+                 "Grundlage sind Benchmarkwerte; dass mehr Speicher das Auslagern erspart, ist nicht eingerechnet.",
+                 "Produktiver: so viel mehr Arbeit passt in dieselbe Zeit, wenn du auf jeden Lauf wartest. Arbeitest du währenddessen weiter, ist es weniger."]
+    return {"facts": facts, "header": ["Gerät", "Wartezeit je Tag", "Gespart je Tag", "Gespart über alle Sitzungen", "Produktiver"], "rows": rows, "notes": notes,
+            "jobs": jobs, "summary": s}
+
+
+def waiting_plain(w):
+    width = max(len(label) for label, _ in w["facts"]) + 2
+    out = ["Tests und Builds", "-" * 60] + [f"  {label + ':':<{width}}{text}" for label, text in w["facts"]]
+    if w["rows"]:
+        out += ["", "Mit einem anderen Rechner"]
+        for row in w["rows"]:
+            out += [row[0], "  " + " · ".join(f"{h}: {v}" for h, v in zip(w["header"][1:], row[1:]))]
+        out += [""] + w["notes"]
+    return "\n".join(out)
+
+
+def waiting_html(w, day=None):
+    """For the mail; with `day` for the PDF, where a chart of the day comes along."""
+    esc = html.escape
+    cell = "" if day else ' style="padding:4px 14px 4px 0;vertical-align:top;border-bottom:1px solid #e4e4e4;text-align:left"'
+    table = '<table class="{}">' if day else '<table style="border-collapse:collapse;font-size:13px">'
+    out = "<h2>Tests und Builds</h2>" if day else '<h3 style="margin:22px 0 6px">Tests und Builds</h3>'
+    if day:
+        start = dt.datetime.combine(day, dt.time()).timestamp()
+        minutes = [{"ts": start + 60 * m, "gap_s": 0, "test": 0, "build": 0} for m in range(1440)]
+        for job in w["jobs"]:
+            for m in range(max(0, int((job["start"] - start) // 60)), min(1439, int((job["end"] - start) // 60)) + 1):
+                minutes[m][job["kind"]] += 1
+        top = max(max(m["test"], m["build"]) for m in minutes)
+        out += ('<p class="note">Läufe gleichzeitig, je Minute.</p>'
+                + line_chart(minutes, [("test", "Tests", BLUE, 1, True), ("build", "Builds", ORANGE, 1, False)], "", y_max=4 * max(1, -(-top // 4)), height=100))
+    out += table.format("facts") + "".join(f"<tr><td{cell}>{esc(label)}</td><td{cell}>{esc(text)}</td></tr>" for label, text in w["facts"]) + "</table>"
+    if w["rows"]:
+        out += ("<h3>Mit einem anderen Rechner</h3>" if day else '<p style="margin:12px 0 4px"><b>Mit einem anderen Rechner</b></p>') + table.format("wishes")
+        out += "<tr>" + "".join(f"<th{cell}>{esc(h)}</th>" for h in w["header"]) + "</tr>"
+        out += "".join("<tr>" + "".join(f"<td{cell}>{esc(v)}</td>" for v in row) + "</tr>" for row in w["rows"]) + "</table>"
+        out += "".join(f'<p class="note">{esc(n)}</p>' if day else f'<p style="margin:6px 0 0;color:#555;font-size:12px">{esc(n)}</p>' for n in w["notes"])
+    return f'<section class="flow">{out}</section>' if day else out
+
+
 CSS = """
 @page { size: A4; margin: 14mm 14mm 15mm; }
 * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -814,7 +926,7 @@ footer { color: #8a897f; font-size: 8pt; margin-top: 16px; }
 """
 
 
-def report_html(day, machine, rows, summary, pairs, report, g, wish=None):
+def report_html(day, machine, rows, summary, pairs, report, g, wish=None, wait=None):
     gb = 1024.0
     esc = html.escape
     installed_gb = (summary["installed"] or 0) / gb
@@ -833,6 +945,8 @@ def report_html(day, machine, rows, summary, pairs, report, g, wish=None):
 
     if wish:
         out.append(candidates_pdf_html(wish))
+    if wait:
+        out.append(waiting_html(wait, day))
     out.append('<section><h2>Prozessor</h2><p class="note">Auslastung aller Kerne in Prozent, je Minute. Lücken sind Ruhezustand.</p>'
                + line_chart(rows, [("cpu_avg", "Mittel der Minute", BLUE, 1, True), ("cpu_max", "Spitze der Minute", ORANGE, 1, False)], "%", y_max=100) + "</section>")
     out.append('<section><h2>Arbeitsspeicher</h2><p class="note">Belegt ist, was im Speicher lag. Gebraucht ist, was der Rechner ohne Komprimieren und Auslagern belegt hätte.</p>'
@@ -1006,10 +1120,12 @@ def build(day):
         report = german_plain(g)
     wish = candidates(data)
     wish_text = candidates_plain(wish) if wish else ""
+    wait = waiting(day, data, wish)
     title = f"Ressourcenverbrauch am {day:%d.%m.%Y}"
     width = max(len(label) for label, _ in pairs)
     plain = "\n".join([title, "=" * len(title), ""] + [f"{label + ':':<{width + 2}}{text}" for label, text in pairs]
                       + (["", wish_text] if wish_text else [])
+                      + (["", waiting_plain(wait)] if wait else [])
                       + ["", "Empfehlung (aus dem gesamten Verlauf, höchstens vier Wochen)", "-" * 60, report, "",
                          "Erzeugt von termstats auf diesem Rechner. Abbestellen: den täglichen Auftrag entfernen."])
     table = "".join(f'<tr><td style="padding:4px 14px 4px 0;vertical-align:top;white-space:nowrap;color:#555"><b>{html.escape(label)}</b></td>'
@@ -1018,14 +1134,15 @@ def build(day):
             f'<h2 style="margin:0 0 12px">{html.escape(title)}</h2>'
             + (candidates_mail_html(wish) if wish else "")
             + f'<table style="border-collapse:collapse;font-size:14px">{table}</table>'
-            f'<h3 style="margin:22px 0 8px">Empfehlung <span style="font-weight:normal;color:#555">(aus dem gesamten Verlauf, höchstens vier Wochen)</span></h3>'
+            + (waiting_html(wait) if wait else "") +
+                        f'<h3 style="margin:22px 0 8px">Empfehlung <span style="font-weight:normal;color:#555">(aus dem gesamten Verlauf, höchstens vier Wochen)</span></h3>'
             f'<pre style="font-family:Menlo,Consolas,monospace;font-size:12px;line-height:1.45;background:#f4f4f6;color:#1a1a1a;padding:12px;border-radius:8px;white-space:pre-wrap">{html.escape(report)}</pre>'
             f'<p style="color:#555;font-size:12px">Erzeugt von termstats auf diesem Rechner. Abbestellen: den täglichen Auftrag entfernen.</p></div>')
     subject = (f'termstats {day:%d.%m.}: CPU Ø {de(summary["cpu_avg"], 0)} %, '
                f'RAM-Bedarf bis {de(summary["demand_max"] / 1024 if summary["demand_max"] else None)} GB'
                + (subject_part(wish) if wish
                   else f' - passt: {short}' if short else ""))
-    pdf = to_pdf(report_html(day, machine, rows, summary, pairs, report, g, wish))
+    pdf = to_pdf(report_html(day, machine, rows, summary, pairs, report, g, wish, wait))
     attached = ("Der Bericht mit Diagrammen hängt als PDF an." if pdf
                 else "Ohne PDF: auf diesem Rechner wurde kein Browser gefunden, der es drucken kann.")
     plain = plain.replace("\n\n", f"\n\n{attached}\n\n", 1)

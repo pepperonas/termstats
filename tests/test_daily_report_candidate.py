@@ -154,3 +154,36 @@ def test_an_unknown_machine_is_named_not_dropped(tmp_path, monkeypatch):
     wishes = several(tmp_path, monkeypatch, LAPTOP, {**MINI, "ram_gb": 7}, STUDIO)
     assert len(wishes["items"]) == 2
     assert "nicht im Katalog: mac-mini" in dr.candidates_plain(wishes)
+
+
+def runs(monkeypatch, tmp_path, hours):
+    import datetime as dt
+    monkeypatch.setenv("TERMSTATS_STATE_DIR", str(tmp_path))
+    day = dt.date(2026, 1, 5)
+    start = dt.datetime(2026, 1, 5, 9).timestamp()
+    dr.job_times.write(tmp_path / "jobs", [{"start": start, "end": start + hours * 3600, "wall_s": hours * 3600, "cpu_s": hours * 3600,
+                                            "crowded": 0.5, "pid": 1, "kind": "test", "tool": "pytest", "project": "a<b"}])
+    return day
+
+
+def test_tests_and_builds_with_the_machines_compared(tmp_path, monkeypatch):
+    day = runs(monkeypatch, tmp_path, 2)
+    w = dr.waiting(day, report(), several(tmp_path, monkeypatch, LAPTOP, MINI))
+    text = dr.waiting_plain(w)
+    assert "2 h 00 min, in denen" in text and "Apple Mac mini" in text and "Produktiver: " in text
+    assert len(w["rows"]) == 2 and " bis " in w["rows"][0][1]
+    for page in (dr.waiting_html(w), dr.waiting_html(w, day)):
+        assert "a&lt;b" in page and "a<b" not in page and "Apple Mac mini" in page
+    assert "<svg" in dr.waiting_html(w, day) and "<svg" not in dr.waiting_html(w)
+
+
+def test_a_few_minutes_on_record_give_no_comparison(tmp_path, monkeypatch):
+    day = runs(monkeypatch, tmp_path, 0.1)
+    w = dr.waiting(day, report(), several(tmp_path, monkeypatch, LAPTOP))
+    assert w["rows"] == [] and "Der Vergleich folgt" in dr.waiting_plain(w)
+
+
+def test_no_record_no_section(tmp_path, monkeypatch):
+    import datetime as dt
+    monkeypatch.setenv("TERMSTATS_STATE_DIR", str(tmp_path))
+    assert dr.waiting(dt.date(2026, 1, 5), report(), None) is None

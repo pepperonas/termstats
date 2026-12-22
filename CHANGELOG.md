@@ -22,6 +22,10 @@ line will be 1.0.0.
   in the same file; per machine an own price (`price_eur`) and an external display (`display_eur`).
   The mail opens with a table (match, price, total, budget, how it is reached on the road) and the
   best match within the budget; desktops are judged against the cheapest desktop "with reserve".
+- **How long tests and builds take:** `examples/job_times.py record` recognises test and build
+  commands among your own processes and writes one line per finished run (wall time, processor time
+  with children, share of the time the machine was crowded, kind, tool, project folder). The daily
+  report then shows a day's runs and what the machines you have in mind would save. Example only.
 
 ## [0.12.0] - 2026-11-17
 

@@ -931,6 +931,18 @@ docstring lists the environment variables; run it once a day from cron, a launch
 a systemd timer. It sends each day once and nothing for a day without history. Mind what
 it sends: the names of your busiest programs leave the machine with that mail.
 
+### How long tests and builds take
+
+[`examples/job_times.py`](examples/job_times.py) (standard library only, macOS and Linux, not part
+of the package) watches your own processes every five seconds, recognises test and build commands
+(pytest, vitest, jest, playwright, node --test, cargo, gradle, xcodebuild, tsc, vite build and
+others) and writes one line per finished run: how long it took, how much processor time it used and
+for how much of it the machine was crowded. It keeps the tool and the project's folder name, never
+the command line. Run `job_times.py record` as a service and `job_times.py show` for a day in
+numbers; the daily mail picks the record up and estimates, from the benchmark scores, how much
+shorter the waiting would be on the machines named in `candidate.json` - as a range: only the
+computing gets faster, or standing in line for a core gets shorter too.
+
 ### What it cannot know
 
 - Benchmark scores compare classes of chips, not percent. Graphics scores for Macs (Metal)
