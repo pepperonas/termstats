@@ -818,6 +818,10 @@ def waiting(day, data, wishes):
         ("Projekte", ", ".join(f"{name} {span(sec)}" for name, sec in s["projects"])),
         ("Werkzeuge", ", ".join(f"{name} {span(sec)}" for name, sec in s["tools"])),
     ]
+    queued = job_times.read_waits(day)
+    if queued:
+        facts.insert(4, ("Warteschlange", f'{len(queued)} Läufe warteten auf einen freien Platz, zusammen {span(sum(queued))}, höchstens {span(max(queued))} '
+                                          "(nicht in den Zeiten oben)"))
     if s["stuck"]:
         facts.insert(4, ("Hänger", f'{s["stuck"]} Läufe standen fast still ({span(s["stuck_s"])}); daran ändert ein schnellerer Rechner nichts'))
     rows, notes, days = [], [], 0

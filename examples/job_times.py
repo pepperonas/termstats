@@ -130,6 +130,10 @@ if sys.platform == "darwin":
             return 0.0
         return (buf[2] + buf[3] + buf[12] + buf[13]) * _TICK
 
+    def running(pid):
+        """False for a process that ended but was not collected by its parent yet."""
+        return _proc.proc_pidinfo(pid, 3, ctypes.c_uint64(0), ctypes.create_string_buffer(136), 136) > 0
+
     def folder(pid):
         buf = ctypes.create_string_buffer(4096)     # proc_vnodepathinfo: the path follows 152 bytes of vnode_info
         size = _proc.proc_pidinfo(pid, 9, ctypes.c_uint64(0), buf, 4096)
@@ -141,6 +145,12 @@ else:
             return sum(int(v) for v in fields[11:15]) / os.sysconf("SC_CLK_TCK")
         except (OSError, IndexError, ValueError):
             return 0.0
+
+    def running(pid):
+        try:
+            return pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] not in "ZX"
+        except (OSError, IndexError):
+            return False
 
     def folder(pid):
         try:
@@ -328,6 +338,24 @@ def read_jobs(day, where=None):
         if not any(job["pid"] == k["pid"] and abs(job["start"] - k["start"]) <= 5 for k in kept):
             kept.append(job)
     return sorted(kept, key=lambda j: j["start"])
+
+
+def write_wait(start, seconds, lane, where=None):
+    """Time spent in the queue of job_slots.py - kept apart, it is not the run's own time."""
+    where = where or state_dir() / "jobs"
+    where.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = where / f"{dt.date.fromtimestamp(start).isoformat()}.waits.tsv"
+    with open(path, "a", encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600)) as out:
+        out.write(f"{start:.0f}\t{seconds:.1f}\t{lane}\n")
+
+
+def read_waits(day, where=None):
+    """Seconds waited in the queue that day, one number per run that had to wait."""
+    try:
+        lines = ((where or state_dir() / "jobs") / f"{day.isoformat()}.waits.tsv").read_text(encoding="utf-8").splitlines()
+        return [float(line.split("\t")[1]) for line in lines if line.count("\t") == 2]
+    except (OSError, ValueError):
+        return []
 
 
 def since(where=None):

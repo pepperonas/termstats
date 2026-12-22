@@ -26,6 +26,10 @@ line will be 1.0.0.
   commands among your own processes and writes one line per finished run (wall time, processor time
   with children, share of the time the machine was crowded, kind, tool, project folder). The daily
   report then shows a day's runs and what the machines you have in mind would save. Example only.
+- **A queue for tests and builds:** `examples/job_slots.py` lets only a few run at once, across all
+  terminals and agents - as a Claude Code hook or by hand (`job_slots.py run npm test`). Two lanes, so
+  that quick checks do not wait behind long suites; time in the queue is recorded apart and shown in
+  the daily report. Example only.
 
 ## [0.12.0] - 2026-11-17
 

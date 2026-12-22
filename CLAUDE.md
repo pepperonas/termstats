@@ -655,6 +655,14 @@ service with autostart; program NAMES may be logged; three tiers from the data.
   `factors()` gives a range on purpose: cautious = only computing gets faster, hopeful = while
   load > cores the whole wait scales with the multi-core score. Stuck runs (>= 5 min, < 0.05 cores)
   gain nothing. Swapping is not modelled. Control: a 12 s test took 88 s at load ~100, recorded 85 s.
+- **Queue for tests and builds (2026-12-23, user request):** `examples/job_slots.py`, PreToolUse hook
+  in `~/.claude/settings.json` (backup `settings.json.bak-20261223`), reached running sessions within
+  a minute. State `~/.local/state/termstats/slots.json` + `.lock`, limits `~/.config/termstats/slots.json`
+  (`"off": true` switches it off for all sessions at once). The slot is tied to the pid of the shell
+  (`take $$`), not to an inherited lock - the Gradle daemon would have kept that for ever. A zombie
+  answers `kill(pid, 0)`: `alive()` asks libproc too (`proc_pid_rusage` succeeds for zombies,
+  `proc_pidinfo` does not). The hook returns `updatedInput` WITHOUT a permission decision. Checked
+  against 20,799 commands from real transcripts (3 ms at most). Pins: `tests/test_job_slots.py`.
 
 ## Releases (0.9.1)
 

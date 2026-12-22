@@ -943,6 +943,23 @@ numbers; the daily mail picks the record up and estimates, from the benchmark sc
 shorter the waiting would be on the machines named in `candidate.json` - as a range: only the
 computing gets faster, or standing in line for a core gets shorter too.
 
+### A queue for tests and builds
+
+Several suites side by side fight for the same cores and all finish later.
+[`examples/job_slots.py`](examples/job_slots.py) lets two heavy and two light ones (type checks,
+single test files) through at a time and has the rest wait, first come first served. By hand:
+`job_slots.py run npm test`; `job_slots.py status` shows who runs and who waits. For Claude Code it is
+a `PreToolUse` hook on the `Bash` tool, which puts the queue in front of commands that start tests or
+a build and leaves everything else alone:
+
+```json
+{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "timeout": 10,
+  "command": "python3 /path/to/termstats/examples/job_slots.py hook 2>/dev/null || true"}]}]}}
+```
+
+A command never fails because of the queue: after twenty minutes, or when anything goes wrong, it
+starts without a slot. Limits are in `~/.config/termstats/slots.json`.
+
 ### What it cannot know
 
 - Benchmark scores compare classes of chips, not percent. Graphics scores for Macs (Metal)
