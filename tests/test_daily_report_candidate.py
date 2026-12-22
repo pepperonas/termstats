@@ -78,7 +78,7 @@ def test_the_text_names_the_extras_and_the_cheaper_step():
     spec["now_gpu"] = dr.current_gpu(CATALOGUE, {"chip": "Apple M1 Pro", "ncpu": 10})
     a = dr.assess(spec, report())
     a["extras"] = dr.extras(CATALOGUE, spec, a["best"])
-    text = dr.candidate_plain(spec, a)
+    text = dr.candidates_plain({"items": [(spec, a)], "unknown": [], "budget": None, "remote_from": None})
     assert "Übereinstimmung" in text and "lohnt sich: ja, mit Aufpreis" in text
     assert "16,2 statt 14,2 Zoll" in text and "64 statt 48 GB" in text
     assert "48 GB und 2 TB" in text and "440 € weniger" in text
@@ -88,7 +88,69 @@ def test_the_text_names_the_extras_and_the_cheaper_step():
 
 def test_no_file_no_section(tmp_path, monkeypatch):
     monkeypatch.setenv("TERMSTATS_REPORT_CANDIDATE", str(tmp_path / "missing.json"))
-    assert dr.candidate(report()) is None
+    assert dr.candidates(report()) is None
     (tmp_path / "bad.json").write_text('{"device": "x"}')
     monkeypatch.setenv("TERMSTATS_REPORT_CANDIDATE", str(tmp_path / "bad.json"))
-    assert dr.candidate(report()) is None
+    assert dr.candidates(report()) is None
+
+
+STUDIO = {"device": "mac-studio", "chip": "apple-m5-max-18c-40g", "ram_gb": 64, "ssd_gb": 2048, "price_eur": 4500, "display_eur": 600}
+MINI = {"device": "mac-mini", "chip": "apple-m5-pro-18c", "ram_gb": 48, "ssd_gb": 1024, "display_eur": 600}
+LAPTOP = {"device": "macbook-pro-16", "chip": "apple-m5-pro-18c", "ram_gb": 64, "ssd_gb": 2048}
+
+
+def several(tmp_path, monkeypatch, *machines, data=None, **over):
+    path = tmp_path / "wish.json"
+    path.write_text(json.dumps({"budget_eur": 5000, "remote_from": "MacBook Air M2", "machines": list(machines), **over}))
+    monkeypatch.setenv("TERMSTATS_REPORT_CANDIDATE", str(path))
+    return dr.candidates(data or report())
+
+
+def test_an_offer_replaces_the_list_price_and_shifts_the_cheaper_steps():
+    listed = dr.configure(CATALOGUE, {**STUDIO, "price_eur": None})
+    offer = dr.configure(CATALOGUE, STUDIO)
+    assert (offer["price_eur"], offer["total_eur"], offer["list_eur"]) == (4500, 5100, listed["price_eur"])
+    assert offer["steps"][0]["price_eur"] - listed["steps"][0]["price_eur"] == 4500 - listed["price_eur"]
+
+
+def test_several_machines_are_compared_against_the_budget(tmp_path, monkeypatch):
+    wishes = several(tmp_path, monkeypatch, LAPTOP, STUDIO, MINI, data=report(ssd=(400, 560, 750)))
+    text = dr.candidates_plain(wishes)
+    assert dr.favourite(wishes)[0]["name"] == "Apple Mac mini"           # the others are over the budget
+    assert "100 € drüber" in text and "1.191 € frei" in text             # with the display: 5.100 and 3.809
+    assert text.count("vom MacBook Air M2 aus") == 1
+    assert text.count("Übereinstimmung: je Bereich") == 1                # said once, not per machine
+    assert "Mac mini" in dr.subject_part(wishes)
+    for page in (dr.candidates_mail_html(wishes), dr.candidates_pdf_html(wishes)):
+        assert page.count("Apple Mac Studio") >= 2 and "per Fernzugriff" in page
+
+
+def test_a_desktop_is_judged_against_desktops():
+    data = report()
+    data["tiers"][2]["desktop"] = {"device": "mac-studio", "vendor": "Apple", "name": "Mac Studio", "chip": "x",
+                                   "ram_gb": 64, "ssd_gb": 1024, "price_eur": 4400}
+    a = dr.assess(dr.configure(CATALOGUE, STUDIO), data)
+    assert a["extra"] == 100 and a["verdict"] == "ja"
+
+
+def test_the_same_machine_is_compared_offer_with_offer():
+    data = report()
+    spec = dr.configure(CATALOGUE, STUDIO)
+    data["tiers"][2]["need"].update(ssd_gb=1000, ram_gb=53)
+    data["tiers"][2]["desktop"] = {"device": "mac-studio", "vendor": "Apple", "name": "Mac Studio", "chip": spec["chip"],
+                                   "ram_gb": 64, "ssd_gb": 1024, "price_eur": 4429}
+    a = dr.assess(spec, data)
+    assert a["extra"] == 550                                             # the SSD step, not 4500 - 4429
+    assert "Günstigster Desktop" not in "".join(dr.candidate_lines(spec, a)[2])
+
+
+def test_without_remote_access_a_desktop_does_not_beat_the_laptops(tmp_path, monkeypatch):
+    wishes = several(tmp_path, monkeypatch, LAPTOP, MINI, data=report(ssd=(400, 560, 750)), remote_from=None, budget_eur=9000)
+    assert dr.favourite(wishes)[0]["form"] == "laptop"
+    assert dr.favourite(several(tmp_path, monkeypatch, LAPTOP, MINI, budget_eur=100)) is None
+
+
+def test_an_unknown_machine_is_named_not_dropped(tmp_path, monkeypatch):
+    wishes = several(tmp_path, monkeypatch, LAPTOP, {**MINI, "ram_gb": 7}, STUDIO)
+    assert len(wishes["items"]) == 2
+    assert "nicht im Katalog: mac-mini" in dr.candidates_plain(wishes)

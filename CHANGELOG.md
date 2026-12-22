@@ -18,6 +18,10 @@ line will be 1.0.0.
   100 between the needs of "fits" and "with reserve", proportionally less below, a mild discount
   above) and whether it is worth buying, against the cheapest MacBook "with reserve" and the cheaper
   steps of the same machine. Example only, not part of the package.
+- **The daily-report example compares several machines.** `{"budget_eur", "remote_from", "machines": [...]}`
+  in the same file; per machine an own price (`price_eur`) and an external display (`display_eur`).
+  The mail opens with a table (match, price, total, budget, how it is reached on the road) and the
+  best match within the budget; desktops are judged against the cheapest desktop "with reserve".
 
 ## [0.12.0] - 2026-11-17
 

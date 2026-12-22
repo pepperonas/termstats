@@ -638,6 +638,12 @@ service with autostart; program NAMES may be logged; three tiers from the data.
   "fits"), "ja" (with reserve, at most 10 % over the cheapest MacBook "with reserve"), "ja, mit
   Aufpreis" (with reserve, dearer: the extras are listed). Pins: `tests/test_daily_report_candidate.py`
   (13, five mutations caught). Which machine is configured stays local - it is a personal plan.
+  **Several machines (2026-12-22, user request):** `{"budget_eur": …, "remote_from": …, "machines": [...]}`;
+  a single object still works. `price_eur` = the user's own offer (all steps shift by the same
+  amount, the catalogue price is named beside it), `display_eur` counts towards the budget only.
+  `favourite()` = best match among "ja…" within the budget; a desktop counts as mobile only with
+  `remote_from` (an existing laptop reaches it from the road). If the cheapest "with reserve"
+  is the SAME machine, its price comes from the offer too - offer against list price contradicted itself.
 
 ## Releases (0.9.1)
 

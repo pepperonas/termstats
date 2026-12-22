@@ -497,6 +497,10 @@ def german_plain(g):
 #    "note": "Standard-Display, ohne Netzteil"}
 # at ~/.config/termstats/candidate.json or wherever TERMSTATS_REPORT_CANDIDATE points. The report
 # then says every day how well it matches what the history asks for, and whether it is worth buying.
+# Several machines side by side, with a budget and - for desktops - the laptop that reaches them remotely:
+#   {"budget_eur": 4000, "remote_from": "MacBook Air M2", "machines": [{...}, {...}]}
+# Per machine optional: "price_eur" (a real offer instead of the catalogue's list price) and
+# "display_eur" (an external display to be bought with it).
 
 CANDIDATE_WEIGHTS = (("ram", 0.35), ("cpu", 0.25), ("ssd", 0.20), ("gpu", 0.20))   # memory is what runs out first
 OVERSIZE_PENALTY = 0.5        # beyond "with reserve": 50 % off for capacity that would sit idle entirely
@@ -528,10 +532,15 @@ def configure(catalogue, wish):
     if wish.get("ram_gb") not in rams or wish.get("ssd_gb") not in ssds:
         return None
 
-    def build(ram, ssd):
-        return {"ram_gb": ram, "ssd_gb": ssd, "price_eur": variant["base_price_eur"] + rams[ram] + ssds[ssd]}
+    listed = variant["base_price_eur"] + rams[wish["ram_gb"]] + ssds[wish["ssd_gb"]]
+    offer = wish.get("price_eur") or listed
 
-    return {"name": f'{device["vendor"]} {device["name"]}', "chip": chip["name"], "multi": chip.get("multi"), "gpu": chip.get("gpu"),
+    def build(ram, ssd):            # the other steps keep the distance they have in the catalogue
+        return {"ram_gb": ram, "ssd_gb": ssd, "price_eur": variant["base_price_eur"] + rams[ram] + ssds[ssd] + offer - listed}
+
+    display = wish.get("display_eur") or 0
+    return {"form": "desktop" if device.get("form") == "desktop" else "laptop", "list_eur": listed, "display_eur": display, "total_eur": offer + display,
+            "name": f'{device["vendor"]} {device["name"]}', "chip": chip["name"], "multi": chip.get("multi"), "gpu": chip.get("gpu"),
             "display_inch": device.get("display_inch"), "note": wish.get("note", ""),
             **build(wish["ram_gb"], wish["ssd_gb"]),
             "steps": sorted((build(r, s) for r in rams for s in ssds), key=lambda c: c["price_eur"])}
@@ -569,9 +578,13 @@ def assess(spec, data):
     short = [d["key"] for d in dims if d["have"] < d["low"]]
     tight = [d["key"] for d in dims if d["low"] <= d["have"] < d["fits"]]
     roomy = all(d["have"] >= d["reserve"] for d in dims)
-    best = tiers[2].get("laptop") if len(tiers) > 2 else None           # cheapest MacBook "with reserve"
+    form = spec.get("form", "laptop")
+    best = tiers[2].get(form) if len(tiers) > 2 else None               # cheapest of the same kind "with reserve"
     cheaper = next((s for s in spec["steps"] if s["price_eur"] < spec["price_eur"]
                     and s["ram_gb"] >= reserve["ram_gb"] and s["ssd_gb"] >= reserve["ssd_gb"]), None)
+    same = bool(best and cheaper and best["chip"] == spec["chip"] and spec["name"] == f'{best["vendor"]} {best["name"]}')
+    if same:                        # the same machine: compare offer with offer, not with the list price
+        best = {**best, **cheaper}
     extra = spec["price_eur"] - best["price_eur"] if best else None
     if short:
         verdict, worth = "nein", "Nein: zu knapp bei " + ", ".join(DIM_DE[k] for k in short) + "."
@@ -582,14 +595,16 @@ def assess(spec, data):
         verdict, worth = "ja", "Ja: er deckt den gemessenen Bedarf mit Reserve, ohne nennenswert mehr zu kosten als nötig."
     elif roomy:
         verdict, worth = "ja, mit Aufpreis", (f'Ja, wenn dir die Extras {euro(extra)} wert sind: den Bedarf mit Reserve deckt schon '
-                                              f'das günstigste passende MacBook für {euro(best["price_eur"])}.')
+                                              f'{BEST_DE[form][0]} für {euro(best["price_eur"])}.')
     else:
         verdict, worth = "ja", "Ja: er erfüllt die Stufe „passt“; für die volle Reserve fehlt wenig."
-    return {"percent": percent, "dims": dims, "verdict": verdict, "worth": worth, "best": best, "extra": extra,
+    return {"percent": percent, "dims": dims, "verdict": verdict, "worth": worth, "best": best, "extra": extra, "same": same,
             "cheaper": cheaper, "now_multi": now_multi, "now_gpu": now_gpu, "ready": data.get("ready", True),
             "days": data.get("history", {}).get("days"), "short_now": data["machine"].get("short", [])}
 
 
+BEST_DE = {"laptop": ("das günstigste passende MacBook", "Günstigstes MacBook"),
+           "desktop": ("der günstigste passende Desktop", "Günstigster Desktop")}
 DIM_DE = {"ram": "Arbeitsspeicher", "ssd": "Datenträger", "cpu": "Prozessor", "gpu": "Grafik"}
 
 
@@ -617,11 +632,20 @@ def candidate_lines(spec, a):
         c = a["cheaper"]
         notes.append(f'Dieselbe Ausführung mit {c["ram_gb"]} GB und {size(c["ssd_gb"])} erfüllt ebenfalls „mit Reserve“ '
                      f'und kostet {euro(c["price_eur"])} ({euro(spec["price_eur"] - c["price_eur"])} weniger).')
-    if a["best"] and a["extra"] is not None and a["extra"] > 0:
+    if a["best"] and a["extra"] is not None and a["extra"] > 0 and not a["same"]:
         b = a["best"]
-        notes.append(f'Günstigstes MacBook „mit Reserve“: {b["vendor"]} {b["name"]} – {b["chip"]}, {b["ram_gb"]} GB, '
-                     f'{size(b["ssd_gb"])} – {euro(b["price_eur"])}; dein Wunschgerät kostet {euro(a["extra"])} mehr'
+        notes.append(f'{BEST_DE[spec["form"]][1]} „mit Reserve“: {b["vendor"]} {b["name"]} – {b["chip"]}, {b["ram_gb"]} GB, '
+                     f'{size(b["ssd_gb"])} – {euro(b["price_eur"])}; dieses Gerät kostet {euro(a["extra"])} mehr'
                      + (f', dafür: {", ".join(a["extras"])}.' if a.get("extras") else "."))
+    if spec["price_eur"] != spec["list_eur"]:
+        gap = spec["price_eur"] - spec["list_eur"]
+        notes.append(f'Gerechnet mit deinem Preis; der Katalog nennt {euro(spec["list_eur"])} ({euro(abs(gap))} {"weniger" if gap > 0 else "mehr"}).')
+    return head, rows, notes
+
+
+def common_notes(a):
+    """What holds for every machine judged - said once, however many there are."""
+    notes = []
     if a["short_now"]:
         notes.append("Ein neuer Rechner lohnt sich überhaupt: der jetzige ist zu knapp bei "
                      + ", ".join(SHORT_DE.get(k, k) for k in a["short_now"]) + ".")
@@ -630,7 +654,47 @@ def candidate_lines(spec, a):
     notes.append("Übereinstimmung: je Bereich 100 %, wenn das Gerät zwischen „passt“ und „mit Reserve“ liegt; darunter anteilig weniger, "
                  "darüber ein milder Abzug für Leistung, die der Verlauf nicht braucht. Gewichtet: Speicher 35 %, Prozessor 25 %, "
                  "Datenträger und Grafik je 20 %.")
-    return head, rows, notes
+    return notes
+
+
+def mobile_text(spec, wishes):
+    if spec["form"] == "laptop":
+        return "Gerät selbst"
+    return "per Fernzugriff" if wishes["remote_from"] else "nein"
+
+
+def budget_text(spec, budget):
+    if not budget:
+        return ""
+    free = budget - spec["total_eur"]
+    return f"{euro(free)} frei" if free >= 0 else f"{euro(-free)} drüber"
+
+
+def favourite(wishes):
+    """The best match among the machines that are worth it and within the budget."""
+    fit = [(s, a) for s, a in wishes["items"] if a["verdict"].startswith("ja")
+           and (not wishes["budget"] or s["total_eur"] <= wishes["budget"])
+           and (s["form"] == "laptop" or wishes["remote_from"] or not any(o["form"] == "laptop" for o, _a in wishes["items"]))]
+    return max(fit, key=lambda x: (round(x[1]["percent"]), -x[0]["total_eur"])) if fit else None
+
+
+def overview(wishes):
+    """Table (header, rows) and sentences that compare the machines."""
+    header = ["Gerät", "Passt", "Lohnt sich", "Rechner", "Monitor", "Gesamt"] + (["Budget"] if wishes["budget"] else []) + ["Unterwegs"]
+    rows = [[f'{s["name"]}, {s["chip"]}, {s["ram_gb"]} GB, {size(s["ssd_gb"])}', f'{de(a["percent"], 0)} %', a["verdict"], euro(s["price_eur"]),
+             euro(s["display_eur"]) if s["display_eur"] else "–", euro(s["total_eur"])]
+            + ([budget_text(s, wishes["budget"])] if wishes["budget"] else []) + [mobile_text(s, wishes)] for s, a in wishes["items"]]
+    best, said = favourite(wishes), []
+    limit = f' im Budget von {euro(wishes["budget"])}' if wishes["budget"] else ""
+    if best:
+        said.append(f'Beste Wahl{limit}: {best[0]["name"]} für {euro(best[0]["total_eur"])}, {de(best[1]["percent"], 0)} % Übereinstimmung.')
+    else:
+        said.append(f"Keines der Geräte passt{limit}.")
+    if wishes["remote_from"] and any(s["form"] == "desktop" for s, _a in wishes["items"]):
+        said.append(f'Unterwegs steuerst du die Desktops vom {wishes["remote_from"]} aus; ein zweiter Laptop ist dafür nicht eingerechnet. '
+                    "Dafür muss der Desktop laufen und eine Internetverbindung bestehen; ohne Netz bleibt nur die Leistung des Laptops.")
+    said += [f"Nicht bewertet, weil nicht im Katalog: {name}." for name in wishes["unknown"]]
+    return header, rows, said
 
 
 def current_gpu(catalogue, machine):
@@ -660,32 +724,50 @@ def extras(catalogue, spec, best):
     return out
 
 
-def candidate(data):
-    """(spec, assessment) of the wished-for machine; None when none is configured or it cannot be judged."""
+def candidates(data):
+    """The wished-for machines with their assessments; None when none is configured or can be judged."""
     path = candidate_path()
     if not data or not path.exists():
         return None
     try:
         catalogue = json.loads(catalogue_path().read_text(encoding="utf-8"))
-        spec = configure(catalogue, json.loads(path.read_text(encoding="utf-8")))
-        if spec is None:
-            print(f"daily-report: {path} names nothing in the catalogue - no verdict", file=sys.stderr)
-            return None
-        spec["now_gpu"] = current_gpu(catalogue, data["machine"])
-        verdict = assess(spec, data)
-        verdict["extras"] = extras(catalogue, spec, verdict["best"]) if verdict["best"] and (verdict["extra"] or 0) > 0 else []
-        return spec, verdict
-    except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+        config = json.loads(path.read_text(encoding="utf-8"))
+        items, unknown = [], []
+        for wish in config.get("machines", [config]):
+            spec = configure(catalogue, wish)
+            if spec is None:
+                unknown.append(" ".join(str(wish.get(k, "?")) for k in ("device", "chip", "ram_gb", "ssd_gb")))
+                print(f"daily-report: {path}: not in the catalogue - no verdict: {unknown[-1]}", file=sys.stderr)
+                continue
+            spec["now_gpu"] = current_gpu(catalogue, data["machine"])
+            verdict = assess(spec, data)
+            verdict["extras"] = extras(catalogue, spec, verdict["best"]) if verdict["best"] and (verdict["extra"] or 0) > 0 else []
+            items.append((spec, verdict))
+        return {"items": items, "unknown": unknown, "budget": config.get("budget_eur"), "remote_from": config.get("remote_from")} if items else None
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
         print(f"daily-report: no verdict on the wished-for machine ({error})", file=sys.stderr)
         return None
 
 
-def candidate_plain(spec, a):
-    head, rows, notes = candidate_lines(spec, a)
-    out = [f'Dein Wunschgerät: {de(a["percent"], 0)} % Übereinstimmung – lohnt sich: {a["verdict"]}', "-" * 60, head, "", a["worth"], ""]
-    width = max(len(label) for label, _t, _s in rows) + 2
-    out += [f"  {label + ':':<{width}}{de(score, 0):>4} %  {text}" for label, text, score in rows]
-    return "\n".join(out + [""] + notes)
+def candidate_title(spec, a, several):
+    return f'{spec["name"] if several else "Dein Wunschgerät"}: {de(a["percent"], 0)} % Übereinstimmung'
+
+
+def candidates_plain(wishes):
+    several, out = len(wishes["items"]) > 1, []
+    if several:
+        header, rows, said = overview(wishes)
+        out += ["Deine Wunschgeräte im Vergleich", "-" * 60]
+        for row in rows:
+            out += [row[0]] + ["  " + " · ".join(f"{h}: {v}" for h, v in zip(header[1:], row[1:]))]
+        out += [""] + said + [""]
+    for spec, a in wishes["items"]:
+        head, rows, notes = candidate_lines(spec, a)
+        out += [f'{candidate_title(spec, a, several)} – lohnt sich: {a["verdict"]}', "-" * 60, head, "", a["worth"], ""]
+        width = max(len(label) for label, _t, _s in rows) + 2
+        out += [f"  {label + ':':<{width}}{de(score, 0):>4} %  {text}" for label, text, score in rows]
+        out += [""] + notes + ([""] if notes else [])
+    return "\n".join(out + common_notes(wishes["items"][0][1]))
 
 
 CSS = """
@@ -718,6 +800,9 @@ td { border-bottom: 1px solid #e4e3dd; padding: 6px 8px 6px 0; vertical-align: t
 td.r, th.r { text-align: right; padding: 6px 0 6px 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 td.n { white-space: nowrap; }
 tr.has td { border-bottom: 0; padding-bottom: 1px; }
+table.wishes { font-size: 9pt; margin: 6px 0 8px; }
+table.wishes td:first-child { width: 31%; }
+table.wishes td, table.wishes th { padding-right: 8px; }
 td.why { color: #52514e; font-size: 8.5pt; padding-top: 0; }
 .lead { margin: 6px 0 8px; }
 .facts td.score { text-align: right; white-space: nowrap; font-weight: 650; font-variant-numeric: tabular-nums; padding-right: 14px; width: 1%; }
@@ -747,7 +832,7 @@ def report_html(day, machine, rows, summary, pairs, report, g, wish=None):
            '<div class="tiles">' + "".join(f'<div class="tile"><span>{esc(label)}</span><b>{esc(value)}</b><small>{esc(extra)}</small></div>' for value, label, extra in tiles) + "</div>"]
 
     if wish:
-        out.append(candidate_pdf_html(*wish))
+        out.append(candidates_pdf_html(wish))
     out.append('<section><h2>Prozessor</h2><p class="note">Auslastung aller Kerne in Prozent, je Minute. Lücken sind Ruhezustand.</p>'
                + line_chart(rows, [("cpu_avg", "Mittel der Minute", BLUE, 1, True), ("cpu_max", "Spitze der Minute", ORANGE, 1, False)], "%", y_max=100) + "</section>")
     out.append('<section><h2>Arbeitsspeicher</h2><p class="note">Belegt ist, was im Speicher lag. Gebraucht ist, was der Rechner ohne Komprimieren und Auslagern belegt hätte.</p>'
@@ -808,30 +893,61 @@ def report_html(day, machine, rows, summary, pairs, report, g, wish=None):
     return "".join(out)
 
 
-def candidate_mail_html(spec, a):
-    """The verdict at the top of the mail, before the day's numbers."""
-    esc = html.escape
-    head, rows, notes = candidate_lines(spec, a)
-    colour = {"ja": "#1b7a4f", "ja, mit Aufpreis": "#1b7a4f", "eher nicht": "#9a6200", "nein": "#b3261e"}.get(a["verdict"], "#333")
-    cells = "".join(f'<tr><td style="padding:3px 12px 3px 0;color:#555;white-space:nowrap">{esc(label)}</td>'
-                    f'<td style="padding:3px 12px 3px 0;text-align:right;font-variant-numeric:tabular-nums"><b>{de(score, 0)} %</b></td>'
-                    f'<td style="padding:3px 0">{esc(text)}</td></tr>' for label, text, score in rows)
-    return (f'<div style="border:1px solid #ddd;border-left:4px solid {colour};border-radius:8px;padding:12px 14px;margin:0 0 18px">'
-            f'<div style="font-size:13px;color:#555">Dein Wunschgerät</div>'
-            f'<div style="font-size:22px;font-weight:650;margin:2px 0">{de(a["percent"], 0)} % Übereinstimmung '
-            f'<span style="color:{colour}">· lohnt sich: {esc(a["verdict"])}</span></div>'
-            f'<div style="margin:2px 0 8px">{esc(head)}</div><p style="margin:0 0 8px"><b>{esc(a["worth"])}</b></p>'
-            f'<table style="border-collapse:collapse;font-size:13px">{cells}</table>'
-            + "".join(f'<p style="margin:6px 0 0;color:#555;font-size:12px">{esc(n)}</p>' for n in notes) + "</div>")
+VERDICT_COLOUR = {"ja": "#1b7a4f", "ja, mit Aufpreis": "#1b7a4f", "eher nicht": "#9a6200", "nein": "#b3261e"}
 
 
-def candidate_pdf_html(spec, a):
-    esc = html.escape
-    head, rows, notes = candidate_lines(spec, a)
-    return (f'<section><h2>Dein Wunschgerät: {de(a["percent"], 0)} % Übereinstimmung · lohnt sich: {esc(a["verdict"])}</h2>'
-            f'<p class="lead">{esc(head)}</p><p><b>{esc(a["worth"])}</b></p><table class="facts">'
-            + "".join(f'<tr><td>{esc(label)}</td><td class="score">{de(score, 0)} %</td><td>{esc(text)}</td></tr>' for label, text, score in rows)
-            + "</table>" + "".join(f'<p class="note">{esc(n)}</p>' for n in notes) + "</section>")
+def candidates_mail_html(wishes):
+    """The verdicts at the top of the mail, before the day's numbers."""
+    esc, several, out = html.escape, len(wishes["items"]) > 1, []
+    small = "".join(f'<p style="margin:6px 0 0;color:#555;font-size:12px">{esc(n)}</p>' for n in common_notes(wishes["items"][0][1]))
+    if several:
+        header, rows, said = overview(wishes)
+        cell = "padding:5px 12px 5px 0;border-bottom:1px solid #ddd;vertical-align:top"
+        out.append('<h3 style="margin:0 0 6px">Deine Wunschgeräte im Vergleich</h3>'
+                   '<table style="border-collapse:collapse;font-size:13px;margin:0 0 8px"><tr>'
+                   + "".join(f'<th style="{cell};text-align:left;color:#555">{esc(h)}</th>' for h in header) + "</tr>"
+                   + "".join("<tr>" + "".join(f'<td style="{cell}">{esc(v)}</td>' for v in row) + "</tr>" for row in rows) + "</table>"
+                   + f'<p style="margin:0 0 6px"><b>{esc(said[0])}</b></p>' + "".join(f'<p style="margin:0 0 6px">{esc(x)}</p>' for x in said[1:]))
+    for spec, a in wishes["items"]:
+        head, rows, notes = candidate_lines(spec, a)
+        colour = VERDICT_COLOUR.get(a["verdict"], "#333")
+        cells = "".join(f'<tr><td style="padding:3px 12px 3px 0;color:#555;white-space:nowrap">{esc(label)}</td>'
+                        f'<td style="padding:3px 12px 3px 0;text-align:right;font-variant-numeric:tabular-nums"><b>{de(score, 0)} %</b></td>'
+                        f'<td style="padding:3px 0">{esc(text)}</td></tr>' for label, text, score in rows)
+        out.append(f'<div style="border:1px solid #ddd;border-left:4px solid {colour};border-radius:8px;padding:12px 14px;margin:0 0 12px">'
+                   f'<div style="font-size:18px;font-weight:650;margin:2px 0">{esc(candidate_title(spec, a, several))} '
+                   f'<span style="color:{colour}">· lohnt sich: {esc(a["verdict"])}</span></div>'
+                   f'<div style="margin:2px 0 8px">{esc(head)}</div><p style="margin:0 0 8px"><b>{esc(a["worth"])}</b></p>'
+                   f'<table style="border-collapse:collapse;font-size:13px">{cells}</table>'
+                   + "".join(f'<p style="margin:6px 0 0;color:#555;font-size:12px">{esc(n)}</p>' for n in notes) + "</div>")
+    return "".join(out) + f'<div style="margin:0 0 18px">{small}</div>'
+
+
+def candidates_pdf_html(wishes):
+    esc, several, out = html.escape, len(wishes["items"]) > 1, []
+    if several:
+        header, rows, said = overview(wishes)
+        money = {"Passt", "Rechner", "Monitor", "Gesamt", "Budget"}
+        right = [' class="r"' if h in money else "" for h in header]
+        out.append('<section><h2>Deine Wunschgeräte im Vergleich</h2><table class="wishes"><tr>'
+                   + "".join(f"<th{c}>{esc(h)}</th>" for h, c in zip(header, right)) + "</tr>"
+                   + "".join("<tr>" + "".join(f"<td{c}>{esc(v)}</td>" for v, c in zip(row, right)) + "</tr>" for row in rows) + "</table>"
+                   + f"<p><b>{esc(said[0])}</b></p>" + "".join(f"<p>{esc(x)}</p>" for x in said[1:]) + "</section>")
+    for spec, a in wishes["items"]:
+        head, rows, notes = candidate_lines(spec, a)
+        out.append(f'<section><h2>{esc(candidate_title(spec, a, several))} · lohnt sich: {esc(a["verdict"])}</h2>'
+                   f'<p class="lead">{esc(head)}</p><p><b>{esc(a["worth"])}</b></p><table class="facts">'
+                   + "".join(f'<tr><td>{esc(label)}</td><td class="score">{de(score, 0)} %</td><td>{esc(text)}</td></tr>' for label, text, score in rows)
+                   + "</table>" + "".join(f'<p class="note">{esc(n)}</p>' for n in notes) + "</section>")
+    return "".join(out) + "<section>" + "".join(f'<p class="note">{esc(n)}</p>' for n in common_notes(wishes["items"][0][1])) + "</section>"
+
+
+def subject_part(wishes):
+    if len(wishes["items"]) == 1:
+        a = wishes["items"][0][1]
+        return f' - Wunschgerät {de(a["percent"], 0)} %, lohnt sich: {a["verdict"]}'
+    best = favourite(wishes)
+    return f' - beste Wahl: {best[0]["name"]} ({de(best[1]["percent"], 0)} %)' if best else " - kein Wunschgerät passt"
 
 
 BROWSERS = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium",
@@ -888,8 +1004,8 @@ def build(day):
         g = None                        # an older termstats-native: its own (English) text is used
     if g:
         report = german_plain(g)
-    wish = candidate(data)
-    wish_text = candidate_plain(*wish) if wish else ""
+    wish = candidates(data)
+    wish_text = candidates_plain(wish) if wish else ""
     title = f"Ressourcenverbrauch am {day:%d.%m.%Y}"
     width = max(len(label) for label, _ in pairs)
     plain = "\n".join([title, "=" * len(title), ""] + [f"{label + ':':<{width + 2}}{text}" for label, text in pairs]
@@ -900,14 +1016,14 @@ def build(day):
                     f'<td style="padding:4px 0">{html.escape(text)}</td></tr>' for label, text in pairs)
     rich = (f'<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;font-size:14px;color:#1a1a1a;max-width:860px">'
             f'<h2 style="margin:0 0 12px">{html.escape(title)}</h2>'
-            + (candidate_mail_html(*wish) if wish else "")
+            + (candidates_mail_html(wish) if wish else "")
             + f'<table style="border-collapse:collapse;font-size:14px">{table}</table>'
             f'<h3 style="margin:22px 0 8px">Empfehlung <span style="font-weight:normal;color:#555">(aus dem gesamten Verlauf, höchstens vier Wochen)</span></h3>'
             f'<pre style="font-family:Menlo,Consolas,monospace;font-size:12px;line-height:1.45;background:#f4f4f6;color:#1a1a1a;padding:12px;border-radius:8px;white-space:pre-wrap">{html.escape(report)}</pre>'
             f'<p style="color:#555;font-size:12px">Erzeugt von termstats auf diesem Rechner. Abbestellen: den täglichen Auftrag entfernen.</p></div>')
     subject = (f'termstats {day:%d.%m.}: CPU Ø {de(summary["cpu_avg"], 0)} %, '
                f'RAM-Bedarf bis {de(summary["demand_max"] / 1024 if summary["demand_max"] else None)} GB'
-               + (f' - Wunschgerät {de(wish[1]["percent"], 0)} %, lohnt sich: {wish[1]["verdict"]}' if wish
+               + (subject_part(wish) if wish
                   else f' - passt: {short}' if short else ""))
     pdf = to_pdf(report_html(day, machine, rows, summary, pairs, report, g, wish))
     attached = ("Der Bericht mit Diagrammen hängt als PDF an." if pdf
