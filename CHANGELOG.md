@@ -31,6 +31,14 @@ line will be 1.0.0.
   gain over the whole day; also in the mail's subject. While less than an hour of runs is on record,
   the runs since that day count too. esbuild's helper process (`--service=`) is no longer taken for
   a build - it runs for as long as a dev server does and pulled the factor down. Example only.
+- **A counter of the time you really waited:** `job_times.py record` adds up the seconds in which a
+  test or build ran and somebody was at the machine (key or mouse within two minutes; macOS). The
+  daily report shows it per day and in total. What used to be called waiting time there is now
+  called running time. Example only.
+- **Where the time of Claude Code sessions goes:** `examples/agent_time.py` adds up, from the time
+  stamps of the transcripts, the model, tests and builds, waiting for the background, deployment
+  and other commands; the daily report draws a week as bars and names what a faster machine would
+  take away (nothing of the model and the network). Example only.
 - **A queue for tests and builds:** `examples/job_slots.py` lets only a few run at once, across all
   terminals and agents - as a Claude Code hook or by hand (`job_slots.py run npm test`). Two lanes, so
   that quick checks do not wait behind long suites; time in the queue is recorded apart and shown in

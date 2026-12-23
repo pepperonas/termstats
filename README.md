@@ -944,6 +944,17 @@ shorter the waiting would be on the machines named in `candidate.json` - as a ra
 computing gets faster, or standing in line for a core gets shorter too. That factor (`×1,7 bis ×2,2`)
 stands at the top of the report, one per machine.
 
+On macOS it also keeps a counter of the time you really waited: a run was under way and you had used
+the keyboard or the mouse within the last two minutes. Runs while you are away do not count.
+
+### Where the time of Claude Code sessions goes
+
+[`examples/agent_time.py`](examples/agent_time.py) reads the time stamps in the transcripts Claude
+Code keeps on this machine and adds up what the sessions waited for: the model, tests and builds,
+runs in the background, deployment, other commands. `agent_time.py 7` prints the last seven days;
+the daily mail shows them as bars, with what a faster machine would save. The model runs on a server
+and deployment hangs on the network, so neither gets faster. Only sums per day are kept.
+
 ### A queue for tests and builds
 
 Several suites side by side fight for the same cores and all finish later.

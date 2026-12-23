@@ -224,3 +224,31 @@ def test_axis_and_bar_labels_stay_inside_the_picture():
     assert dr.axis_text(100, "%", True) == "100 %" and dr.axis_text(800, "MB", True) == "800 MB"
     assert dr.axis_text(12000, "MB", True) == "12000" and dr.axis_text(75, "%", False) == "75"
     assert "Google Chrome Helper…" in dr.bar_chart([("Google Chrome Helper (Aperitif Renderer)", 3)], "min")
+
+
+def test_the_time_of_the_sessions_and_what_a_machine_saves(tmp_path, monkeypatch):
+    day = runs(monkeypatch, tmp_path, 2)
+    wishes = several(tmp_path, monkeypatch, LAPTOP, MINI)
+    hours = {"model": 7200.0, "test": 7200.0, "await": 0.0, "browser": 0.0, "deploy": 3600.0, "other": 0.0}
+    monkeypatch.setattr(dr.agent_time, "usage", lambda first, last: {last: hours})
+    a = dr.agent(day, dr.speedup(day, report(), wishes), wishes)
+    text = dr.agent_plain(a)
+    assert "KI denkt und schreibt: 2 h 00 min (40 %), bleibt gleich" in text and "Deployment und Server: 1 h 00 min (20 %), bleibt gleich" in text
+    assert "Tests und Builds: 2 h 00 min (40 %), spart " in text and "weniger, also " in text and "Browser" not in text
+    for pdf in (False, True):
+        assert "bleibt gleich" in dr.agent_html(a, pdf) and "#2e9e5b" in dr.agent_html(a, pdf)
+    without = dr.agent(day, None, wishes)
+    assert without["gain"] is None and "spart" not in dr.agent_plain(without)
+
+
+def test_the_counter_stands_in_mail_and_section(tmp_path, monkeypatch):
+    day = runs(monkeypatch, tmp_path, 0.1)
+    assert dr.waited_html(day) == ""
+    dr.job_times.count_waited(tmp_path / "jobs", dt_noon(day), 600, 0.0)
+    assert "10 min" in dr.waited_html(day)
+    assert "Gewartet" in dr.waiting_plain(dr.waiting(day, report(), None))
+
+
+def dt_noon(day):
+    import datetime as dt
+    return dt.datetime.combine(day, dt.time(12)).timestamp()

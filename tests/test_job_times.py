@@ -164,3 +164,45 @@ def test_finished_children_count_on_this_system():
         assert run.pid in jt.processes()
     finally:
         run.communicate(b"\n")
+
+
+NOON = dt.datetime(2026, 12, 23, 12).timestamp()
+
+
+def test_the_counter_adds_up_only_while_somebody_is_there(tmp_path):
+    jt.count_waited(tmp_path, NOON, 5, 3.0)
+    jt.count_waited(tmp_path, NOON + 5, 5, jt.PRESENT_S - 1)
+    jt.count_waited(tmp_path, NOON + 10, 5, jt.PRESENT_S)       # away
+    jt.count_waited(tmp_path, NOON + 15, 5, None)               # unknown
+    jt.count_waited(tmp_path, NOON + 86400, 7, 0.0)
+    first, both, since = jt.waited(dt.date(2026, 12, 24), tmp_path)
+    assert (first, both, since) == (7.0, 17.0, dt.datetime(2026, 12, 23, 12))
+    assert jt.waited(dt.date(2026, 12, 23), tmp_path)[:2] == (10.0, 10.0)
+    assert jt.waited(dt.date(2026, 12, 22), tmp_path) is None
+    assert (tmp_path / "waited.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_an_unknown_presence_starts_no_counter_and_a_broken_one_is_kept(tmp_path):
+    jt.count_waited(tmp_path, NOON, 5, None)
+    assert not list(tmp_path.iterdir())
+    (tmp_path / "waited.json").write_text("{broken")
+    jt.count_waited(tmp_path, NOON, 5, 1.0)
+    assert [p.read_text() for p in tmp_path.glob("*broken*")] == ["{broken"]
+    assert jt.read_waited(tmp_path)["days"] == {"2026-12-23": 5.0}
+
+
+def test_sleep_is_left_out_of_the_time_between_two_looks():
+    w = watcher({7: 1.0})
+    table = {7: (1, 100, "npx vitest run")}
+    w.step(1000.0, table, 1)
+    assert w.awake == 0
+    w.step(1005.0, {7: (1, 105, "npx vitest run")}, 1)
+    assert w.awake == 5
+    w.step(4605.0, {7: (1, 3705, "npx vitest run")}, 1)
+    assert w.awake == 6 * w.interval
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS tells how long nobody typed")
+def test_the_idle_time_can_be_read_here():
+    idle = jt.idle_seconds()
+    assert idle is None or idle >= 0

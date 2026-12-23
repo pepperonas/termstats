@@ -658,6 +658,13 @@ service with autostart; program NAMES may be logged; three tiers from the data.
   user request); ×7 from the 88 s control below is what the JAM costs, not what a machine gains.
   `esbuild --service=` is a helper, never a build (118 of 308 recorded runs, 0 s processor time).
   Swapping is not modelled. Control: a 12 s test took 88 s at load ~100, recorded 85 s.
+- **Really waited + session times (2026-12-23, user request: runs while they are away are no waiting):**
+  the recorder keeps `jobs/waited.json` (run under way AND `HIDIdleTime` < `PRESENT_S` 120 s, counted
+  from 2026-12-23 on; the past cannot be reconstructed, `pmset -g log` only knows display on/off).
+  `examples/agent_time.py` reads the Claude Code transcripts (stamps and kind of command, never
+  content), days that are over are kept as sums in `<state dir>/agent/` (bump `VERSION` when `kind_of`
+  changes). `sleep …; tail log` is its own kind `await`: 413 of 755 "other" minutes were that.
+  Pins: `tests/test_agent_time.py`.
 - **Queue for tests and builds (2026-12-23, user request):** `examples/job_slots.py`, PreToolUse hook
   in `~/.claude/settings.json` (backup `settings.json.bak-20261223`), reached running sessions within
   a minute. State `~/.local/state/termstats/slots.json` + `.lock`, limits `~/.config/termstats/slots.json`

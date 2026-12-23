@@ -44,6 +44,10 @@ try:
     import job_times                    # tests and builds, when its recorder runs (see job_times.py)
 except ImportError:
     job_times = None                    # this file copied alone: the report comes without that section
+try:
+    import agent_time                   # what the Claude Code sessions waited for (see agent_time.py)
+except ImportError:
+    agent_time = None
 
 COLUMNS = ["ts", "n", "gap_s", "cpu_avg", "cpu_p95", "cpu_max", "busy_avg", "busy_max", "single", "mem_avg_mb",
            "mem_max_mb", "demand_mb", "swap_mb", "pressure", "gpu_avg", "gpu_max", "disk_used_gb", "disk_total_gb",
@@ -848,7 +852,7 @@ def speed_cards(speed):
 
 
 SPEED_TITLE = "So viel schneller laufen Tests und Builds"
-SPEED_NOTE = ("×2 heißt doppelt so schnell, also die halbe Wartezeit. Berechnet aus deinen gemessenen Läufen und Benchmarkwerten, nicht auf dem Gerät gemessen. "
+SPEED_NOTE = ("×2 heißt doppelt so schnell, also die halbe Laufzeit. Berechnet aus deinen gemessenen Läufen und Benchmarkwerten, nicht auf dem Gerät gemessen. "
               "Untere Zahl: nur das Rechnen wird schneller. Obere Zahl: auch der Stau löst sich schneller auf.")
 
 
@@ -878,6 +882,100 @@ def speed_html(speed, pdf=False):
             f'<p style="margin:0 0 18px;color:#555;font-size:12px">{esc(speed_note(speed))}</p>')
 
 
+# From the transcripts of Claude Code (agent_time.py): what the sessions spent their time on, and
+# how much of it a faster machine could take away.
+AGENT_DAYS = 7
+AGENT_LABELS = {"model": "KI denkt und schreibt", "test": "Tests und Builds", "await": "Warten auf Läufe im Hintergrund, oft Tests",
+                "deploy": "Deployment und Server", "browser": "Browser-Prüfungen", "other": "Dateien und andere Befehle"}
+AGENT_NOTE = ("Aus den Zeitstempeln der Claude-Code-Sitzungen. Parallele Sitzungen sind zusammengezählt, auch wenn du nicht am Rechner warst; "
+              "die Zeit bis zu deiner nächsten Eingabe zählt nicht. Die KI rechnet auf fremden Servern, das Deployment hängt am Netz: beides wird durch "
+              "einen stärkeren Rechner nicht schneller. Untere Zahl: nur Tests und Builds. Obere Zahl: auch die übrigen Befehle.")
+
+
+def agent(day, speed, wishes):
+    """The section's content for the week up to `day`; None without sessions."""
+    if not agent_time:
+        return None
+    try:
+        days = agent_time.usage(day - dt.timedelta(days=AGENT_DAYS - 1), day)
+    except (OSError, ValueError) as error:
+        print(f"daily-report: no times of the sessions ({error})", file=sys.stderr)
+        return None
+    sums = agent_time.total(days)
+    whole = sum(sums.values())
+    if whole < 600:
+        return None
+    pick = speed and ((wishes and favourite(wishes)) or speed["items"][0])[0]
+    factor = next((u["factor"] for spec, u in speed["items"] if spec is pick), None) if speed else None
+    saved = agent_time.on_another(sums, factor) if factor else None
+    rows = [(AGENT_LABELS[kind], sums[kind], sums[kind] / whole, saved and saved[kind]) for kind in AGENT_LABELS if sums[kind] >= 60]
+    out = {"rows": rows, "whole": whole, "title": f"Worauf die KI-Sitzungen warten ({day - dt.timedelta(days=AGENT_DAYS - 1):%d.%m.} bis {day:%d.%m.})", "gain": None}
+    if saved:
+        low, high = (sum(s[i] for s in saved.values()) for i in (0, 1))
+        out["gain"] = (f'Mit {pick["name"]}, {pick["chip"]}: {between(low, high, span)} weniger, '
+                       f'also {between(100 * low / whole, 100 * high / whole, lambda v: de(v, 0))} % der gesamten Zeit.')
+    return out
+
+
+def agent_saving(saved):
+    if not saved:
+        return ""
+    return "bleibt gleich" if saved[1] < 30 else f"spart {between(*saved, span)}" if saved[0] >= 30 else f"spart bis zu {span(saved[1])}"
+
+
+def agent_plain(a):
+    out = [a["title"], "-" * 60]
+    for label, seconds, share, saved in a["rows"]:
+        out.append(f"  {label}: {span(seconds)} ({de(100 * share, 0)} %)" + (f", {agent_saving(saved)}" if saved else ""))
+    return "\n".join(out + ([a["gain"]] if a["gain"] else []) + ["", AGENT_NOTE])
+
+
+def agent_html(a, pdf=False):
+    """Bars made of table cells: they survive every mail program, and the PDF."""
+    esc, longest, body = html.escape, max(row[1] for row in a["rows"]), ""
+    for label, seconds, share, saved in a["rows"]:
+        sure, maybe = saved or (0.0, 0.0)
+        cells, used = "", 0
+        for value, colour in ((seconds - maybe, "#4a7fd4"), (maybe - sure, "#a5d8b8"), (sure, "#2e9e5b")):
+            width = round(100 * value / longest)
+            if width:
+                used += width
+                cells += f'<td bgcolor="{colour}" width="{width}%" style="background:{colour};height:18px;padding:0;border:0;font-size:1px">&nbsp;</td>'
+        if used < 100:
+            cells += f'<td width="{100 - used}%" style="padding:0;border:0;font-size:1px">&nbsp;</td>'
+        body += (f'<div style="margin:7px 0 2px">{esc(label)} <b>{esc(span(seconds))}</b> ({de(100 * share, 0)} %)'
+                 + (f' <span style="color:#1b7a4f">{esc(agent_saving(saved))}</span>' if saved else "")
+                 + f'</div><table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;table-layout:fixed"><tr>{cells}</tr></table>')
+    legend = ('<p style="margin:8px 0 0;font-size:12px"><span style="color:#4a7fd4">&#9632;</span> bleibt &nbsp; <span style="color:#2e9e5b">&#9632;</span> fällt weg &nbsp; '
+              '<span style="color:#a5d8b8">&#9632;</span> fällt bestenfalls weg</p>') if a["gain"] else ""
+    gain = f'<p style="margin:8px 0"><b>{esc(a["gain"])}</b></p>' if a["gain"] else ""
+    note = f'<p class="note">{esc(AGENT_NOTE)}</p>' if pdf else f'<p style="margin:6px 0 18px;color:#555;font-size:12px">{esc(AGENT_NOTE)}</p>'
+    head = f'<h2>{esc(a["title"])}</h2>' if pdf else f'<h3 style="margin:22px 0 4px">{esc(a["title"])}</h3>'
+    inner = head + body + legend + gain + note
+    return f"<section>{inner}</section>" if pdf else f'<div style="max-width:640px">{inner}</div>'
+
+
+def waited_text(day):
+    """The counter of the time really spent waiting: (that day, in total); None without one."""
+    found = job_times.waited(day) if job_times else None
+    if not found:
+        return None
+    today, total, since = found
+    return span(today), f"{span(total)} seit {since:%d.%m., %H:%M} Uhr"
+
+
+WAITED_NOTE = "Zählt nur, wenn ein Test oder Build lief und du in den letzten zwei Minuten Maus oder Tastatur benutzt hast. Gleichzeitige Läufe zählen einmal."
+
+
+def waited_html(day):
+    found = waited_text(day)
+    if not found:
+        return ""
+    return (f'<p style="margin:0 0 14px;padding:10px 12px;border:1px solid #d9534f;border-radius:8px">Auf Tests gewartet: '
+            f'<b style="font-size:20px;color:#b52b27">{html.escape(found[0])}</b><br>insgesamt <b>{html.escape(found[1])}</b>'
+            f'<br><span style="color:#555;font-size:12px">{html.escape(WAITED_NOTE)}</span></p>')
+
+
 def waiting(day, data, wishes, speed=None):
     """The section's content; None without a record of runs for that day."""
     jobs = job_times.read_jobs(day) if job_times else []
@@ -888,7 +986,7 @@ def waiting(day, data, wishes, speed=None):
     first = since and since.date() == day
     facts = [
         ("Läufe", f'{s["runs"]}, davon {s["tests"]} Tests und {s["runs"] - s["tests"]} Builds' + (f' (erfasst seit {since:%H:%M} Uhr)' if first else "")),
-        ("Wartezeit", f'{span(s["covered"])}, in denen mindestens ein Test oder Build lief'),
+        ("Laufzeit", f'{span(s["covered"])}, in denen mindestens ein Test oder Build lief'),
         ("Aufsummiert", f'{span(s["wall"])} über alle Sitzungen (Tests {span(s["wall_test"])}, Builds {span(s["wall"] - s["wall_test"])}); bis zu {s["most"]} gleichzeitig'),
         ("Stau", f'{de(100 * s["crowded"], 0)} % dieser Zeit wollten mehr Prozesse rechnen, als Kerne da sind'),
         ("Rechenzeit", f'{span(s["cpu"])}, im Mittel {de(s["cpu"] / s["wall"])} Kerne je Lauf'),
@@ -896,6 +994,9 @@ def waiting(day, data, wishes, speed=None):
         ("Projekte", ", ".join(f"{name} {span(sec)}" for name, sec in s["projects"])),
         ("Werkzeuge", ", ".join(f"{name} {span(sec)}" for name, sec in s["tools"])),
     ]
+    counter = waited_text(day)
+    if counter:
+        facts.insert(1, ("Gewartet", f"{counter[0]} an diesem Tag, insgesamt {counter[1]}. {WAITED_NOTE}"))
     queued = job_times.read_waits(day)
     if queued:
         facts.insert(4, ("Warteschlange", f'{len(queued)} Läufe warteten auf einen freien Platz, zusammen {span(sum(queued))}, höchstens {span(max(queued))} '
@@ -904,16 +1005,16 @@ def waiting(day, data, wishes, speed=None):
         facts.insert(4, ("Hänger", f'{s["stuck"]} Läufe standen fast still ({span(s["stuck_s"])}); daran ändert ein schnellerer Rechner nichts'))
     rows, notes = [], []
     if wishes and not speed:
-        facts.append(("Anderer Rechner", "Der Vergleich folgt, sobald eine Stunde Wartezeit erfasst ist."))
+        facts.append(("Anderer Rechner", "Der Vergleich folgt, sobald eine Stunde Laufzeit erfasst ist."))
     if speed:
         for spec, u in speed["items"]:
             rows.append([f'{spec["name"]}, {spec["chip"]}, {spec["ram_gb"]} GB', between(*u["factor"], times), between(*u["there"], span), between(*u["saved"], span),
                          between(*u["saved_all"], span), between(*(100 * g for g in u["gain"]), lambda v: f"+{de(v, 0)} %")])
-        notes = [f'Mittel aus {speed["days"]} {"Tag" if speed["days"] == 1 else "Tagen"} mit Läufen; auf diesem Rechner {span(speed["here"])} Wartezeit je Tag.'
+        notes = [f'Mittel aus {speed["days"]} {"Tag" if speed["days"] == 1 else "Tagen"} mit Läufen; auf diesem Rechner {span(speed["here"])} Laufzeit je Tag.'
                  + (" Die Läufe des Folgetags bis zu diesem Bericht zählen mit." if speed["so_far"] else ""),
                  "Dass mehr Speicher das Auslagern erspart, ist nicht eingerechnet.",
                  "Produktiver: so viel mehr Arbeit passt in dieselbe Zeit, wenn du auf jeden Lauf wartest. Arbeitest du währenddessen weiter, ist es weniger."]
-    return {"facts": facts, "header": ["Gerät", "Tempo", "Wartezeit je Tag", "Gespart je Tag", "Gespart über alle Sitzungen", "Produktiver"], "rows": rows, "notes": notes,
+    return {"facts": facts, "header": ["Gerät", "Tempo", "Laufzeit je Tag", "Gespart je Tag", "Gespart über alle Sitzungen", "Produktiver"], "rows": rows, "notes": notes,
             "jobs": jobs, "summary": s}
 
 
@@ -999,7 +1100,7 @@ footer { color: #8a897f; font-size: 8pt; margin-top: 16px; }
 """
 
 
-def report_html(day, machine, rows, summary, pairs, report, g, wish=None, wait=None, speed=None):
+def report_html(day, machine, rows, summary, pairs, report, g, wish=None, wait=None, speed=None, sessions=None):
     gb = 1024.0
     esc = html.escape
     installed_gb = (summary["installed"] or 0) / gb
@@ -1022,6 +1123,8 @@ def report_html(day, machine, rows, summary, pairs, report, g, wish=None, wait=N
         out.append(candidates_pdf_html(wish))
     if wait:
         out.append(waiting_html(wait, day))
+    if sessions:
+        out.append(agent_html(sessions, pdf=True))
     out.append('<section><h2>Prozessor</h2><p class="note">Auslastung aller Kerne in Prozent, je Minute. Lücken sind Ruhezustand.</p>'
                + line_chart(rows, [("cpu_avg", "Mittel der Minute", BLUE, 1, True), ("cpu_max", "Spitze der Minute", ORANGE, 1, False)], "%", y_max=100) + "</section>")
     out.append('<section><h2>Arbeitsspeicher</h2><p class="note">Belegt ist, was im Speicher lag. Gebraucht ist, was der Rechner ohne Komprimieren und Auslagern belegt hätte.</p>'
@@ -1198,22 +1301,25 @@ def build(day):
     wish_text = candidates_plain(wish) if wish else ""
     speed = speedup(day, data, wish)
     wait = waiting(day, data, wish, speed)
+    sessions = agent(day, speed, wish)
     title = f"Ressourcenverbrauch am {day:%d.%m.%Y}"
     width = max(len(label) for label, _ in pairs)
     plain = "\n".join([title, "=" * len(title), ""] + [f"{label + ':':<{width + 2}}{text}" for label, text in pairs]
                       + (["", speed_plain(speed)] if speed else [])
                       + (["", wish_text] if wish_text else [])
                       + (["", waiting_plain(wait)] if wait else [])
+                      + (["", agent_plain(sessions)] if sessions else [])
                       + ["", "Empfehlung (aus dem gesamten Verlauf, höchstens vier Wochen)", "-" * 60, report, "",
                          "Erzeugt von termstats auf diesem Rechner. Abbestellen: den täglichen Auftrag entfernen."])
     table = "".join(f'<tr><td style="padding:4px 14px 4px 0;vertical-align:top;white-space:nowrap;color:#555"><b>{html.escape(label)}</b></td>'
                     f'<td style="padding:4px 0">{html.escape(text)}</td></tr>' for label, text in pairs)
     rich = (f'<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;font-size:14px;color:#1a1a1a;max-width:860px">'
             f'<h2 style="margin:0 0 12px">{html.escape(title)}</h2>'
+            + waited_html(day)
             + (speed_html(speed) if speed else "")
             + (candidates_mail_html(wish) if wish else "")
             + f'<table style="border-collapse:collapse;font-size:14px">{table}</table>'
-            + (waiting_html(wait) if wait else "") +
+            + (waiting_html(wait) if wait else "") + (agent_html(sessions) if sessions else "") +
                         f'<h3 style="margin:22px 0 8px">Empfehlung <span style="font-weight:normal;color:#555">(aus dem gesamten Verlauf, höchstens vier Wochen)</span></h3>'
             f'<pre style="font-family:Menlo,Consolas,monospace;font-size:12px;line-height:1.45;background:#f4f4f6;color:#1a1a1a;padding:12px;border-radius:8px;white-space:pre-wrap">{html.escape(report)}</pre>'
             f'<p style="color:#555;font-size:12px">Erzeugt von termstats auf diesem Rechner. Abbestellen: den täglichen Auftrag entfernen.</p></div>')
@@ -1221,7 +1327,7 @@ def build(day):
                f'RAM-Bedarf bis {de(summary["demand_max"] / 1024 if summary["demand_max"] else None)} GB'
                + (subject_part(wish, speed) if wish
                   else f' - passt: {short}' if short else ""))
-    pdf = to_pdf(report_html(day, machine, rows, summary, pairs, report, g, wish, wait, speed))
+    pdf = to_pdf(report_html(day, machine, rows, summary, pairs, report, g, wish, wait, speed, sessions))
     attached = ("Der Bericht mit Diagrammen hängt als PDF an." if pdf
                 else "Ohne PDF: auf diesem Rechner wurde kein Browser gefunden, der es drucken kann.")
     plain = plain.replace("\n\n", f"\n\n{attached}\n\n", 1)

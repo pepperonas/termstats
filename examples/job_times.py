@@ -12,6 +12,10 @@ included), the share of the time the machine was crowded (more runnable threads 
 process number, the kind, the tool and the project's folder name. No command lines, no file names, nothing leaves
 the machine. Dev servers and watchers are not counted: nobody waits for those to finish.
 
+A counter next to it (waited.json) adds up the time you really waited: a run was under way AND you
+were at the machine (keyboard or mouse used within the last two minutes). Runs side by side count
+once, runs while you were away not at all. macOS only; elsewhere there is no counter.
+
 Runs shorter than the interval (5 s) are mostly missed; helpers that detach themselves from the run
 (a browser's, for example) are missing from its processor time. macOS and Linux, standard library
 only (Python 3.9+); a template, not part of the package. The daily-report example shows the result.
@@ -19,6 +23,7 @@ only (Python 3.9+); a template, not part of the package. The daily-report exampl
 
 import ctypes
 import datetime as dt
+import json
 import os
 import pathlib
 import re
@@ -28,6 +33,7 @@ import sys
 import time
 
 INTERVAL = 5.0
+PRESENT_S = 120                       # no key and no mouse for longer than this: nobody is waiting
 FIELDS = ("start", "end", "wall_s", "cpu_s", "crowded", "pid", "kind", "tool", "project")
 TEST, BUILD = "test", "build"
 
@@ -222,10 +228,12 @@ class Watcher:
     def __init__(self, ncpu, interval=INTERVAL, cpu=cpu_seconds, where=lambda pid: project(folder(pid))):
         self.ncpu, self.interval, self.cpu, self.where = ncpu, interval, cpu, where
         self.live, self.last, self.daemons = {}, None, {}
+        self.awake = 0.0                        # seconds since the last sample, without sleep
 
     def step(self, now, table, load):
         gap = now - self.last if self.last is not None else 0.0
         slept = max(0.0, gap - 6 * self.interval)       # the machine was asleep: that is not waiting
+        self.awake = gap - slept
         crowded = load > self.ncpu
         found = roots(table)
         children = {}
@@ -296,9 +304,62 @@ def write(where, jobs):
             out.write(f'{job["start"]:.0f}\t{job["end"]:.0f}\t{job["wall_s"]:.1f}\t{job["cpu_s"]:.1f}\t{job["crowded"]:.2f}\t{job["pid"]}\t' + "\t".join(clean) + "\n")
 
 
+def idle_seconds():
+    """Seconds since the last key press or mouse movement; None where that is unknown."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        out = subprocess.run(["/usr/sbin/ioreg", "-c", "IOHIDSystem", "-d", "4", "-r", "-k", "HIDIdleTime"],
+                             capture_output=True, text=True, errors="replace", timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = re.search(r'"HIDIdleTime" = (\d+)', out)
+    return int(found.group(1)) / 1e9 if found else None
+
+
+def read_waited(where=None):
+    """The counter: {"since": time it started, "days": {"YYYY-MM-DD": seconds}}; None without one."""
+    try:
+        found = json.loads(((where or state_dir() / "jobs") / "waited.json").read_text(encoding="utf-8"))
+        return {"since": float(found["since"]), "days": {str(k): float(v) for k, v in found["days"].items()}}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def count_waited(where, now, seconds, idle):
+    """Adds the seconds since the last look, if somebody was there to wait."""
+    if idle is None:
+        return
+    path = where / "waited.json"
+    counter = read_waited(where)
+    if counter is None:
+        if path.exists():                       # unreadable: kept aside, never silently started over
+            os.replace(path, path.with_suffix(f".broken-{now:.0f}"))
+        counter = {"since": now, "days": {}}
+    if idle < PRESENT_S:
+        day = dt.date.fromtimestamp(now).isoformat()
+        counter["days"][day] = round(counter["days"].get(day, 0.0) + seconds, 1)
+    fresh = path.with_suffix(".new")
+    with open(fresh, "w", encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600)) as out:
+        json.dump(counter, out)
+    os.replace(fresh, path)
+
+
+def waited(day, where=None):
+    """(that day, all days up to it, start of the counter) in seconds; None before the counter began."""
+    counter = read_waited(where)
+    if not counter or dt.date.fromtimestamp(counter["since"]) > day:
+        return None
+    days = counter["days"]
+    return days.get(day.isoformat(), 0.0), sum(v for k, v in days.items() if k <= day.isoformat()), dt.datetime.fromtimestamp(counter["since"])
+
+
 def record():
     where = state_dir() / "jobs"
     watcher = Watcher(os.cpu_count() or 1)
+    if read_waited(where) is None:
+        where.mkdir(parents=True, exist_ok=True, mode=0o700)
+        count_waited(where, time.time(), 0.0, idle_seconds())
     stop = []
     for name in (signal.SIGTERM, signal.SIGINT):
         signal.signal(name, lambda *_: stop.append(1))
@@ -310,6 +371,8 @@ def record():
         began = time.time()
         try:
             write(where, watcher.step(began, processes(), os.getloadavg()[0]))
+            if watcher.live and watcher.awake:
+                count_waited(where, began, watcher.awake, idle_seconds())
         except (OSError, subprocess.SubprocessError) as error:
             print(f"job-times: {error}", file=sys.stderr, flush=True)
         while not stop and time.time() - began < INTERVAL:
@@ -450,6 +513,9 @@ def show(day):
     print(f'{day}: {s["runs"]} runs ({s["tests"]} tests), at least one under way {s["covered"] / 60:.0f} min, '
           f'summed {s["wall"] / 60:.0f} min, processor {s["cpu"] / 60:.0f} min, crowded {100 * s["crowded"]:.0f} %, '
           f'at once {s["most"]}, stuck {s["stuck"]}')
+    counter = waited(day)
+    if counter:
+        print(f"  waited while you were there: {counter[0] / 60:.1f} min, {counter[1] / 60:.1f} min since {counter[2]:%Y-%m-%d %H:%M}")
     for name in ("projects", "tools"):
         print(f"  {name}: " + ", ".join(f"{k} {v / 60:.1f} min" for k, v in s[name]))
 
