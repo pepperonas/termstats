@@ -168,7 +168,8 @@ def runs(monkeypatch, tmp_path, hours):
 
 def test_tests_and_builds_with_the_machines_compared(tmp_path, monkeypatch):
     day = runs(monkeypatch, tmp_path, 2)
-    w = dr.waiting(day, report(), several(tmp_path, monkeypatch, LAPTOP, MINI))
+    wishes = several(tmp_path, monkeypatch, LAPTOP, MINI)
+    w = dr.waiting(day, report(), wishes, dr.speedup(day, report(), wishes))
     text = dr.waiting_plain(w)
     assert "2 h 00 min, in denen" in text and "Apple Mac mini" in text and "Produktiver: " in text
     assert len(w["rows"]) == 2 and " bis " in w["rows"][0][1]
@@ -179,7 +180,9 @@ def test_tests_and_builds_with_the_machines_compared(tmp_path, monkeypatch):
 
 def test_a_few_minutes_on_record_give_no_comparison(tmp_path, monkeypatch):
     day = runs(monkeypatch, tmp_path, 0.1)
-    w = dr.waiting(day, report(), several(tmp_path, monkeypatch, LAPTOP))
+    wishes = several(tmp_path, monkeypatch, LAPTOP)
+    assert dr.speedup(day, report(), wishes) is None
+    w = dr.waiting(day, report(), wishes)
     assert w["rows"] == [] and "Der Vergleich folgt" in dr.waiting_plain(w)
 
 
@@ -187,3 +190,37 @@ def test_no_record_no_section(tmp_path, monkeypatch):
     import datetime as dt
     monkeypatch.setenv("TERMSTATS_STATE_DIR", str(tmp_path))
     assert dr.waiting(dt.date(2026, 1, 5), report(), None) is None
+
+
+def test_the_factor_stands_in_front_everywhere(tmp_path, monkeypatch):
+    day = runs(monkeypatch, tmp_path, 2)
+    wishes = several(tmp_path, monkeypatch, LAPTOP, MINI, data=report(ssd=(400, 560, 750)))
+    speed = dr.speedup(day, report(), wishes)
+    # one core all the time, crowded for half of it: 3679/2201 at least, half of it at 33490/13899 at best
+    low, high = 3679 / 2201, 1 / (0.5 * 13899 / 33490 + 0.5 * 2201 / 3679)
+    assert speed["items"][1][1]["factor"] == pytest.approx((low, high))
+    assert not speed["so_far"]
+    for text in (dr.speed_plain(speed), dr.speed_html(speed), dr.speed_html(speed, pdf=True)):
+        assert text.count("×1,7 bis ×2,0") == 2 and "Mac mini, M5 Pro" in text
+        assert "aus 10 min werden 5,1 bis 6,0 min" in text
+    assert "Tests ×1,7 bis ×2,0" in dr.subject_part(wishes, speed)
+    assert dr.waiting(day, report(), wishes, speed)["rows"][1][1] == "×1,7 bis ×2,0"
+
+
+def test_the_following_day_counts_only_while_the_record_is_short(tmp_path, monkeypatch):
+    import datetime as dt
+    day, wishes = runs(monkeypatch, tmp_path, 2), several(tmp_path, monkeypatch, MINI)
+    before = dr.speedup(day - dt.timedelta(days=1), report(), wishes)
+    assert before["so_far"] and before["days"] == 1
+    assert dr.speedup(day - dt.timedelta(days=2), report(), wishes) is None
+
+
+def test_a_range_names_its_unit_once():
+    assert dr.between(1380, 1080, dr.span) == "18 bis 23 min" and dr.between(60, 60, dr.span) == "1 min"
+    assert dr.between(3000, 4000, dr.span) == "50 min bis 1 h 07 min" and dr.between(30, 90, dr.span) == "30 s bis 2 min"
+
+
+def test_axis_and_bar_labels_stay_inside_the_picture():
+    assert dr.axis_text(100, "%", True) == "100 %" and dr.axis_text(800, "MB", True) == "800 MB"
+    assert dr.axis_text(12000, "MB", True) == "12000" and dr.axis_text(75, "%", False) == "75"
+    assert "Google Chrome Helper…" in dr.bar_chart([("Google Chrome Helper (Aperitif Renderer)", 3)], "min")

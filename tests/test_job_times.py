@@ -23,6 +23,8 @@ OLD, NEW = {"single": 2000, "multi": 10000}, {"single": 4000, "multi": 30000}
     ("npm run test:unit", ("test", "npm")),
     ("npm run build", ("build", "npm")),
     ("npm run dev", None),
+    ("/x/node_modules/@esbuild/darwin-arm64/bin/esbuild --service=0.25.0 --ping", None),      # a helper, up for hours
+    ("/x/node_modules/.bin/esbuild src/a.ts --bundle", ("build", "esbuild")),
     ("node --test test/a.test.js", ("test", "node --test")),
     ("node /x/node_modules/.bin/tsc -b", ("build", "tsc")),
     ("node /x/node_modules/.bin/tsc -b --watch", None),
@@ -124,6 +126,7 @@ def test_upgrade_is_the_mean_of_the_days_with_runs():
     u = jt.upgrade(days, OLD, NEW, 10)
     assert (u["days"], u["here"]) == (2, 1200)
     assert u["saved"] == pytest.approx((600, 600))
+    assert u["factor"] == pytest.approx((2, 2))
     assert u["gain"][0] == pytest.approx(3000 / (3000 - 1200) - 1)
     assert jt.upgrade([[]], OLD, NEW, 10) is None
 

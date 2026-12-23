@@ -941,7 +941,8 @@ for how much of it the machine was crowded. It keeps the tool and the project's 
 the command line. Run `job_times.py record` as a service and `job_times.py show` for a day in
 numbers; the daily mail picks the record up and estimates, from the benchmark scores, how much
 shorter the waiting would be on the machines named in `candidate.json` - as a range: only the
-computing gets faster, or standing in line for a core gets shorter too.
+computing gets faster, or standing in line for a core gets shorter too. That factor (`×1,7 bis ×2,2`)
+stands at the top of the report, one per machine.
 
 ### A queue for tests and builds
 

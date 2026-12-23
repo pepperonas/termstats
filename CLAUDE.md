@@ -654,7 +654,10 @@ service with autostart; program NAMES may be logged; three tiers from the data.
   Gradle works in a daemon that is nobody's child - its time is split among the running Gradle clients.
   `factors()` gives a range on purpose: cautious = only computing gets faster, hopeful = while
   load > cores the whole wait scales with the multi-core score. Stuck runs (>= 5 min, < 0.05 cores)
-  gain nothing. Swapping is not modelled. Control: a 12 s test took 88 s at load ~100, recorded 85 s.
+  gain nothing. `speedup()` puts `here/there` as a factor at the top of mail, PDF and subject (2026-12-23,
+  user request); ×7 from the 88 s control below is what the JAM costs, not what a machine gains.
+  `esbuild --service=` is a helper, never a build (118 of 308 recorded runs, 0 s processor time).
+  Swapping is not modelled. Control: a 12 s test took 88 s at load ~100, recorded 85 s.
 - **Queue for tests and builds (2026-12-23, user request):** `examples/job_slots.py`, PreToolUse hook
   in `~/.claude/settings.json` (backup `settings.json.bak-20261223`), reached running sessions within
   a minute. State `~/.local/state/termstats/slots.json` + `.lock`, limits `~/.config/termstats/slots.json`

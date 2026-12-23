@@ -55,6 +55,8 @@ def classify(args):
     tokens = args.split()
     if not tokens:
         return None
+    if any(t.startswith("--service=") for t in tokens[1:4]) and base(tokens[0]) == "esbuild":
+        return None                             # the helper a dev server or test runner keeps: no build
     head, rest = base(tokens[0]), tokens[1:]
     words = [t for t in rest if not t.startswith("-")]
     if any(t.lower() in WATCH for t in rest[:6]):
@@ -438,6 +440,7 @@ def upgrade(days, now, new, ncpu):
         stretch += covered(jobs, BREAK_S)
     n = len(days)
     return {"days": n, "here": here / n, "there": (there_slow / n, there_fast / n), "saved": ((here - there_slow) / n, (here - there_fast) / n),
+            "factor": tuple(here / there if there else 1.0 for there in (there_slow, there_fast)),
             "saved_all": ((wall - all_slow) / n, (wall - all_fast) / n),
             "gain": tuple(stretch / (stretch - s) - 1 if stretch > s else 0.0 for s in (here - there_slow, here - there_fast))}
 
