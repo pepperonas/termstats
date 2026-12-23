@@ -72,7 +72,7 @@ def test_a_resumed_session_and_a_subagent_do_not_count_twice(tmp_path):
     lines = [row(0, "user", "go"), said(9)]
     (tmp_path / "q").mkdir()
     (tmp_path / "q" / "copy.jsonl").write_text("\n".join(lines))
-    assert sums(tmp_path, *lines, call(12, "x", "npm test", isSidechain=True)) == {"model": 9}
+    assert sums(tmp_path, *lines, call(12, "x", "npm test", isSidechain=True), result(40, "y")) == {"model": 9}
 
 
 def test_midnight_splits_a_stretch(tmp_path):
