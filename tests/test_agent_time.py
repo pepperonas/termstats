@@ -37,13 +37,17 @@ def sums(tmp_path, *lines, day=DAY):
     folder = tmp_path / "p"
     folder.mkdir(exist_ok=True)
     (folder / "s.jsonl").write_text("\n".join(lines) + "\n")
-    return {k: v for k, v in at.read(day, day, tmp_path)[day].items() if v}
+    return {k: v for k, v in at.read(day, day, tmp_path)[day].items() if v and k in at.KINDS}
 
 
 @pytest.mark.parametrize("name, command, expected", [
     ("Bash", "cd x && npx vitest run", "test"), ("Bash", "node e2e/parallel.mjs", "test"), ("Bash", "npm test && git push", "test"),
     ("Bash", "ssh host 'systemctl restart x'", "deploy"), ("Bash", "git -C a push origin main", "deploy"), ("Bash", "./deploy/deploy.sh", "deploy"),
     ("Bash", "sleep 595; tail -3 x.log", "await"), ("Bash", "until [ -s x ]; do sleep 5; done", "await"),
+    ("Bash", "for i in $(seq 97); do [ -f x.done ] && break; sleep 6; done; grep FAIL x.log", "await"),
+    ("Bash", "xargs npx vitest run < list.txt", "test"), ("Bash", "perl -e 'alarm 580; exec @ARGV' uv run pytest -q", "test"),
+    ("Bash", "npx tsx tools/lab-report.ts --live", "check"), ("Bash", "node $S/probe.mjs a", "check"), ("Bash", "python3 temp/mut.py", "check"),
+    ("Bash", "pkill -f vitest", "other"), ("Bash", "pgrep -f temp/suite.sh", "other"), ("Bash", "node -e 1", "other"),
     ("Bash", "sleep 1; ls", "other"), ("Bash", "git status", "other"), ("Bash", "grep -rn deployment src", "other"), ("Read", "", "other"),
     ("Agent", "", "model"), ("mcp__playwright__browser_click", "", "browser"), ("AskUserQuestion", "", None),
 ])
@@ -96,3 +100,51 @@ def test_a_faster_machine_helps_tests_never_the_model_or_the_network():
     saved = at.on_another(dict.fromkeys(at.KINDS, 100.0), (4.0, 2.0))
     assert saved["model"] == saved["deploy"] == (0.0, 0.0)
     assert saved["test"] == (50.0, 75.0) and saved["await"] == saved["other"] == (0.0, 50.0)
+
+
+def started(second, one, command):
+    return row(second, "assistant", [{"type": "tool_use", "id": one, "name": "Bash", "input": {"command": command, "run_in_background": True}}], stop="tool_use")
+
+
+def finished(second, one):
+    stamp = json.loads(row(second, "user", ""))["timestamp"]
+    return json.dumps({"type": "queue-operation", "operation": "enqueue", "timestamp": stamp,
+                       "content": f"<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>{one}</tool-use-id>\n<status>completed</status>"})
+
+
+def test_a_session_that_only_waits_for_its_test_in_the_background_waits(tmp_path):
+    lines = [row(0, "user", "go"), started(5, "a", "npm test"), result(6, "a"), said(10), finished(610, "a")]
+    assert sums(tmp_path, *lines) == {"model": 9, "test": 1 + 600}
+
+
+def test_work_beside_the_background_run_is_not_counted_twice(tmp_path):
+    lines = [row(0, "user", "go"), started(5, "a", "npm test"), result(6, "a"), call(8, "b", "ls"), result(38, "b"), said(40), finished(100, "a")]
+    assert sums(tmp_path, *lines) == {"model": 5 + 2 + 2, "test": 1 + 60, "other": 30}
+
+
+@pytest.mark.parametrize("command", ["npx vite preview --port 5333", "sleep 8000; date", "rsync -a x host:y"])
+def test_servers_alarms_and_deployments_in_the_background_are_no_test(tmp_path, command):
+    found = sums(tmp_path, row(0, "user", "go"), started(5, "a", command), result(6, "a"), said(10), finished(610, "a"))
+    assert sum(found.values()) == 10
+
+
+def test_a_background_run_without_an_end_or_beyond_the_limit_or_during_a_question_does_not_count(tmp_path):
+    lines = [row(0, "user", "go"), started(5, "a", "npm test"), result(6, "a"), said(10)]
+    assert sums(tmp_path, *lines) == {"model": 9, "test": 1}
+    assert sums(tmp_path, *lines, finished(6 + at.BACKGROUND_S, "a")) == {"model": 9, "test": 1}
+    asked = lines[:3] + [call(10, "q", name="AskUserQuestion"), result(500, "q"), said(503), finished(503, "a")]
+    assert sums(tmp_path, *asked) == {"model": 4 + 5 + 3, "test": 1}
+
+
+def test_waiting_by_the_clock_counts_sessions_side_by_side_once_and_knows_when_you_were_there(tmp_path):
+    human = {"origin": {"kind": "human"}}
+    (tmp_path / "q").mkdir()
+    (tmp_path / "q" / "b.jsonl").write_text("\n".join([row(0, "user", "b"), call(100, "z", "npm test"), result(1300, "z")]))
+    sums(tmp_path, row(0, "user", "go", **human), call(0, "a", "npm test"), result(1000, "a"))
+    day = at.read(DAY, DAY, tmp_path)[DAY]
+    assert day["test"] == 2200 and day["waited"] == 1300 and day["there"] == at.THERE_S
+
+
+def test_a_notification_is_not_somebody_at_the_keyboard(tmp_path):
+    sums(tmp_path, row(0, "user", "<task-notification>", origin={"kind": "task-notification"}), call(0, "a", "npm test"), result(60, "a"))
+    assert at.read(DAY, DAY, tmp_path)[DAY]["there"] == 0

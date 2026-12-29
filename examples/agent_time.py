@@ -10,15 +10,23 @@ each step. This reads the stamps and which kind of command ran, nothing else, an
              a faster computer changes nothing here); foreground subagents count as model too
     test     commands that run tests or a build (what job_slots.py and job_times.py recognise, and
              end-to-end scripts); their time in the queue is included
+    check    a project's own checking and measuring scripts (node tools/x.mjs, tsx, mutation runs)
     browser  steps in a test browser
     deploy   ssh, rsync, scp, git push, deploy scripts: mostly network and the other machine
     await    commands that sleep until something in the background is done, mostly long test runs
     other    everything else on this machine: files, searches, small commands
 
+A test, check or waiting loop in the background counts from the moment the session has nothing else
+to do until the run reports back (servers, alarms and runs over two hours do not).
+
+Two more numbers per day go by the clock, sessions side by side counted once: `waited`, at least one
+session stood still for a test, check or background run; `there`, the part of it within ten minutes
+of something you typed into any session.
+
 Not counted: the time until you write the next prompt or answer a question, steps without a
 recorded end, and gaps so long (model 15 min, commands 30 min) that the machine slept or a limit
 was reached. Sessions side by side are added up. A command that does several things counts as the
-first kind that fits, in the order test, deploy, await, other.
+first kind that fits, in the order test, deploy, check, await, other.
 Days that are over are kept as sums in <state dir>/agent/DAY.json, so that they are read only once.
 Standard library only (Python 3.9+); a template, not part of the package.
 """
@@ -34,16 +42,23 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import job_slots  # noqa: E402
 import job_times  # noqa: E402
 
-KINDS = ("model", "test", "await", "browser", "deploy", "other")
-RANK = {kind: i for i, kind in enumerate(("test", "browser", "deploy", "await", "other", "model"))}
-MODEL_GAP_S, TOOL_GAP_S = 900, 1800
-VERSION = 1                                     # of the kept sums: another number reads the days again
+KINDS = ("model", "test", "check", "await", "browser", "deploy", "other")
+CLOCK = ("waited", "there")                     # by the clock, not added up over the sessions
+WAITS = ("test", "check", "await")
+RANK = {kind: i for i, kind in enumerate(("test", "check", "browser", "deploy", "await", "other", "model"))}
+MODEL_GAP_S, TOOL_GAP_S, BACKGROUND_S, THERE_S = 900, 1800, 7200, 600
+VERSION = 2                                     # of the kept sums: another number reads the days again
 YOURS = {"AskUserQuestion", "ExitPlanMode", "EnterPlanMode"}
 MODELS = {"Agent", "Task", "WebSearch", "WebFetch", "Workflow"}
 E2E = re.compile(r"\b(node|python3?|bash|sh|tsx|bun)\s+(\S*/)?(e2e|tests?)/\S+|\brun-?tests\b")
 DEPLOY = re.compile(r"(^|[\s;&|(/])(ssh|scp|rsync|sftp)\s|\bgit\s+(-C\s+\S+\s+)?push\b|deploy[\w.-]*\.sh\b|\bnpm run deploy|\bgh\s+(release|workflow|run)\b")
 
-SLEEP = re.compile(r"(^|[\s;&|(])sleep\s+(\d{2,}|\$)|(^|[\s;&|(])(until|while)\s.*\bsleep\b", re.S)
+RUNNER = re.compile(r"\b(npx|bunx|pnpm|yarn|uvx|uv\s+run)\s+(-\S+\s+)*(vitest|jest|mocha|pytest|playwright\s+test)\b")
+CHECK = re.compile(r"\b(tsx|node)\s+(-\S+\s+)*[\"']?(\S*/)?(tools|te?mp|scripts|scratchpad|\$\{?\w+\}?)/\S+\.[cm]?[jt]s\b"
+                   r"|\b(tsx|node|python3?|bash|zsh|sh)\s+(-\S+\s+)*[\"']?(\S*/)?(mut|suite|sweep|check|verify|bench)[\w-]*\.(py|sh|[cm]?[jt]s)\b")
+LOOP = re.compile(r"(^|[\s;&|(])(for|until|while)\s.*\bsleep\s+[\d$]", re.S)
+SLEEP = re.compile(r"(^|[\s;&|(])sleep\s+(\d{2,}|\$)")
+REPORTED = re.compile(r"<tool-use-id>([\w-]+)")
 
 
 def kind_of(name, given):
@@ -57,9 +72,66 @@ def kind_of(name, given):
     if name != "Bash":
         return "other"
     command = str((given or {}).get("command") or "")
-    if job_slots.lane(command) or E2E.search(command):
+    if job_slots.lane(command) or E2E.search(command) or RUNNER.search(command):
         return "test"
-    return "deploy" if DEPLOY.search(command) else "await" if SLEEP.search(command) else "other"
+    if DEPLOY.search(command):
+        return "deploy"
+    return "check" if CHECK.search(command) else "await" if LOOP.search(command) or SLEEP.search(command) else "other"
+
+
+def stamp(row):
+    return dt.datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
+
+
+def note(line, runs, typed):
+    """Collects from a line: background runs {id: [start, end, kind]}, and when somebody typed."""
+    begins, reports = '"run_in_background":true' in line.replace(" ", ""), "<task-notification>" in line
+    if not (begins or reports or '"human"' in line):
+        return
+    try:
+        row = json.loads(line)
+        if row.get("isSidechain"):
+            return
+        if reports and row.get("type") in ("queue-operation", "user"):
+            for one in REPORTED.findall(str(row.get("content") or row["message"]["content"])):
+                if one in runs and runs[one][1] is None:
+                    runs[one][1] = stamp(row)
+        elif row.get("type") == "user" and (row.get("origin") or {}).get("kind") == "human":
+            typed.append(stamp(row))
+        elif begins and row.get("type") == "assistant":
+            for b in row["message"]["content"]:
+                given = b.get("input") or {}
+                if b.get("type") == "tool_use" and given.get("run_in_background"):
+                    kind = kind_of(b.get("name") or "", given)
+                    if kind in ("test", "check") or (kind == "await" and LOOP.search(str(given.get("command")))):
+                        runs.setdefault(b["id"], [stamp(row), None, kind])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return
+
+
+def union(stretches):
+    out = []
+    for start, end in sorted((a, b) for a, b in stretches):
+        if out and start <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], end)
+        else:
+            out.append([start, end])
+    return out
+
+
+def without(stretches, taken):
+    """The parts of `stretches` outside `taken` (a union)."""
+    for start, end in stretches:
+        for a, b in taken:
+            if b <= start:
+                continue
+            if a >= end:
+                break
+            if a > start:
+                yield start, a
+            start = b
+        if start < end:
+            yield start, end
 
 
 def steps(lines, seen):
@@ -95,12 +167,14 @@ def steps(lines, seen):
 
 
 def spans(walk):
-    """(start, end, kind) of the stretches between the steps."""
+    """(start, end, kind) of the stretches between the steps; kind None: a question to you was open."""
     last, busy, open_calls = None, False, {}
     for when, what, call, kind in walk:
         if last is not None and when > last:
             if open_calls:
-                if None not in open_calls.values() and what != "prompt" and when - last <= TOOL_GAP_S:
+                if None in open_calls.values():
+                    yield last, when, None
+                elif what != "prompt" and when - last <= TOOL_GAP_S:
                     yield last, when, min(open_calls.values(), key=RANK.get)
             elif busy and what == "model" and when - last <= MODEL_GAP_S:
                 yield last, when, "model"
@@ -128,22 +202,52 @@ def split(start, end):
 
 
 def read(first, last, root=None):
-    """{day: {kind: seconds}} for the days first..last."""
+    """{day: {kind: seconds, and those of CLOCK}} for the days first..last."""
     root = root or pathlib.Path(os.environ.get("CLAUDE_CONFIG_DIR") or pathlib.Path.home() / ".claude") / "projects"
     since = dt.datetime.combine(first, dt.time()).timestamp()
-    days = {first + dt.timedelta(days=i): dict.fromkeys(KINDS, 0.0) for i in range((last - first).days + 1)}
-    seen = set()
+    days = {first + dt.timedelta(days=i): dict.fromkeys(KINDS + CLOCK, 0.0) for i in range((last - first).days + 1)}
+    seen, waits, typed = set(), [], []
+
+    def add(start, end, kind):
+        for day, seconds in split(start, end):
+            if day in days:
+                days[day][kind] += seconds
+
     for path in sorted(root.glob("*/*.jsonl")):
         try:
             if path.stat().st_mtime < since:
                 continue
             with open(path, encoding="utf-8", errors="replace") as lines:
-                for start, end, kind in spans(steps(lines, seen)):
-                    for day, seconds in split(start, end):
-                        if day in days:
-                            days[day][kind] += seconds
+                runs = {}
+
+                def noted(lines=lines, runs=runs):
+                    for line in lines:
+                        note(line, runs, typed)
+                        yield line
+                found = list(spans(steps(noted(), seen)))
         except OSError:
             continue
+        # a run in the background counts where the session itself has nothing to do
+        taken = union((start, end) for start, end, _kind in found)
+        for begin, over, kind in sorted((r for r in runs.values() if r[1]), key=lambda r: (RANK[r[2]], r[0])):
+            if 0 < over - begin <= BACKGROUND_S:
+                free = list(without([(begin, over)], taken))
+                found += [(start, end, kind) for start, end in free]
+                taken = union([*taken, *free])
+        for start, end, kind in found:
+            if kind:
+                add(start, end, kind)
+            if kind in WAITS and end > since:
+                waits.append((start, end))
+    waits, there = union(waits), union((t - THERE_S, t + THERE_S) for t in typed)
+    away = list(without(waits, there))
+    for start, end in waits:
+        add(start, end, "waited")
+        add(start, end, "there")
+    for start, end in away:
+        for day, seconds in split(start, end):
+            if day in days:
+                days[day]["there"] -= seconds
     return days
 
 
@@ -157,7 +261,7 @@ def usage(first, last, root=None, where=None, today=None):
             kept = json.loads((where / f"{day}.json").read_text(encoding="utf-8"))
             if kept["version"] != VERSION:
                 raise ValueError
-            out[day] = {kind: float(kept[kind]) for kind in KINDS}
+            out[day] = {kind: float(kept[kind]) for kind in KINDS + CLOCK}
         except (OSError, ValueError, KeyError, TypeError):
             missing.append(day)
     if missing:
@@ -171,18 +275,18 @@ def usage(first, last, root=None, where=None, today=None):
 
 
 def total(days):
-    return {kind: sum(day[kind] for day in days.values()) for kind in KINDS}
+    return {kind: sum(day.get(kind, 0.0) for day in days.values()) for kind in KINDS}
 
 
 def on_another(sums, factor):
     """Seconds saved (cautious, hopeful) per kind on a machine that runs tests `factor` times as fast.
 
-    Tests and builds: by that factor. The model and the network do not get faster. Other commands,
+    Tests and builds: by that factor. The model and the network do not get faster. Checks, other commands,
     the browser and waiting for the background: nothing for certain; at best as much as tests at the lower factor."""
     low, high = sorted(factor)
     saved = {kind: (0.0, 0.0) for kind in KINDS}
     saved["test"] = (sums["test"] * (1 - 1 / low), sums["test"] * (1 - 1 / high))
-    for kind in ("await", "browser", "other"):
+    for kind in ("check", "await", "browser", "other"):
         saved[kind] = (0.0, sums[kind] * (1 - 1 / low))
     return saved
 
@@ -191,9 +295,10 @@ def main(argv):
     n = int(argv[0]) if argv else 7
     today = dt.date.today()
     days = usage(today - dt.timedelta(days=n - 1), today)
-    print("day         " + "".join(f"{kind:>9}" for kind in KINDS) + "   (minutes)")
-    for day, sums in [*days.items(), ("total     ", total(days))]:
-        print(f"{day}  " + "".join(f"{sums[kind] / 60:9.0f}" for kind in KINDS))
+    print("day         " + "".join(f"{kind:>9}" for kind in KINDS + CLOCK) + "   (minutes)")
+    whole = {**total(days), **{kind: sum(day[kind] for day in days.values()) for kind in CLOCK}}
+    for day, sums in [*days.items(), ("total     ", whole)]:
+        print(f"{day}  " + "".join(f"{sums[kind] / 60:9.0f}" for kind in KINDS + CLOCK))
 
 
 if __name__ == "__main__":

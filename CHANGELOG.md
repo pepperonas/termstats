@@ -39,6 +39,12 @@ line will be 1.0.0.
   stamps of the transcripts, the model, tests and builds, waiting for the background, deployment
   and other commands; the daily report draws a week as bars and names what a faster machine would
   take away (nothing of the model and the network). Example only.
+- **Waiting for tests was counted far too low:** `agent_time.py` ended a background run with the call
+  that started it, filed waiting loops (`for … sleep 6`) and a project's own check scripts under
+  "other commands", and missed `xargs npx vitest`. All of that counts now, check scripts as a kind of
+  their own. New by the clock: how long at least one session stood still for a test, and how much of
+  it while you were working; the daily report opens with that instead of the keyboard-and-mouse
+  counter, which stays in the table as a lower bound. Example only.
 - **A queue for tests and builds:** `examples/job_slots.py` lets only a few run at once, across all
   terminals and agents - as a Claude Code hook or by hand (`job_slots.py run npm test`). Two lanes, so
   that quick checks do not wait behind long suites; time in the queue is recorded apart and shown in

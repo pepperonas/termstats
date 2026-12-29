@@ -665,6 +665,15 @@ service with autostart; program NAMES may be logged; three tiers from the data.
   content), days that are over are kept as sums in `<state dir>/agent/` (bump `VERSION` when `kind_of`
   changes). `sleep …; tail log` is its own kind `await`: 413 of 755 "other" minutes were that.
   Pins: `tests/test_agent_time.py`.
+  **Corrected 2026-12-29 (user: "tests must weigh more than the report says"):** 23-29 Dec held 2176
+  minutes of tests, really 4770. A background run ended for the reader with its call (~2800 min; for
+  2719 of 2846 min the process recorder saw a test or build too, a weak check on days when something
+  nearly always runs), ~270 min of `for … sleep 6` loops and ~680 min of own scripts sat in "other".
+  Now: idle session + own background test = waiting (ends at the `<tool-use-id>` notification, at most
+  `BACKGROUND_S`, never during a question to the user; servers and plain `sleep N` alarms are out),
+  kind `check`, and `waited`/`there` by the clock (`there` = within `THERE_S` of a prompt with
+  `origin.kind == "human"`). `waited.json` misses everybody who reads or watches for two minutes, so
+  it is only the lower bound in the table; `clock_html()` heads mail and PDF.
 - **Queue for tests and builds (2026-12-23, user request):** `examples/job_slots.py`, PreToolUse hook
   in `~/.claude/settings.json` (backup `settings.json.bak-20261223`), reached running sessions within
   a minute. State `~/.local/state/termstats/slots.json` + `.lock`, limits `~/.config/termstats/slots.json`

@@ -951,7 +951,11 @@ the keyboard or the mouse within the last two minutes. Runs while you are away d
 
 [`examples/agent_time.py`](examples/agent_time.py) reads the time stamps in the transcripts Claude
 Code keeps on this machine and adds up what the sessions waited for: the model, tests and builds,
-runs in the background, deployment, other commands. `agent_time.py 7` prints the last seven days;
+the project's own checking scripts, runs in the background, deployment, other commands. A test the
+session started in the background counts from the moment the session has nothing else to do. Two
+numbers go by the clock, sessions side by side counted once: how long at least one session stood
+still for a test, and how much of that was within ten minutes of something you typed; the daily
+mail opens with them. `agent_time.py 7` prints the last seven days;
 the daily mail shows them as bars, with what a faster machine would save. The model runs on a server
 and deployment hangs on the network, so neither gets faster. Only sums per day are kept.
 

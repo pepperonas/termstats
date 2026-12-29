@@ -229,7 +229,7 @@ def test_axis_and_bar_labels_stay_inside_the_picture():
 def test_the_time_of_the_sessions_and_what_a_machine_saves(tmp_path, monkeypatch):
     day = runs(monkeypatch, tmp_path, 2)
     wishes = several(tmp_path, monkeypatch, LAPTOP, MINI)
-    hours = {"model": 7200.0, "test": 7200.0, "await": 0.0, "browser": 0.0, "deploy": 3600.0, "other": 0.0}
+    hours = {"model": 7200.0, "test": 7200.0, "check": 0.0, "await": 0.0, "browser": 0.0, "deploy": 3600.0, "other": 0.0, "waited": 5400.0, "there": 1800.0}
     monkeypatch.setattr(dr.agent_time, "usage", lambda first, last: {last: hours})
     a = dr.agent(day, dr.speedup(day, report(), wishes), wishes)
     text = dr.agent_plain(a)
@@ -237,6 +237,8 @@ def test_the_time_of_the_sessions_and_what_a_machine_saves(tmp_path, monkeypatch
     assert "Tests und Builds: 2 h 00 min (40 %), spart " in text and "weniger, also " in text and "Browser" not in text
     for pdf in (False, True):
         assert "bleibt gleich" in dr.agent_html(a, pdf) and "#2e9e5b" in dr.agent_html(a, pdf)
+    assert "warteten auf Tests: 1 h 30 min, davon 30 min" in text
+    assert "während du gearbeitet hast: <b" in dr.clock_html(a) and ">30 min</b>" in dr.clock_html(a) and dr.clock_html(None) == ""
     without = dr.agent(day, None, wishes)
     assert without["gain"] is None and "spart" not in dr.agent_plain(without)
 

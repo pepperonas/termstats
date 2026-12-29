@@ -885,10 +885,10 @@ def speed_html(speed, pdf=False):
 # From the transcripts of Claude Code (agent_time.py): what the sessions spent their time on, and
 # how much of it a faster machine could take away.
 AGENT_DAYS = 7
-AGENT_LABELS = {"model": "KI denkt und schreibt", "test": "Tests und Builds", "await": "Warten auf Läufe im Hintergrund, oft Tests",
+AGENT_LABELS = {"model": "KI denkt und schreibt", "test": "Tests und Builds", "check": "Eigene Prüf- und Messskripte", "await": "Warten auf Läufe im Hintergrund, oft Tests",
                 "deploy": "Deployment und Server", "browser": "Browser-Prüfungen", "other": "Dateien und andere Befehle"}
 AGENT_NOTE = ("Aus den Zeitstempeln der Claude-Code-Sitzungen. Parallele Sitzungen sind zusammengezählt, auch wenn du nicht am Rechner warst; "
-              "die Zeit bis zu deiner nächsten Eingabe zählt nicht. Die KI rechnet auf fremden Servern, das Deployment hängt am Netz: beides wird durch "
+              "die Zeit bis zu deiner nächsten Eingabe zählt nur, solange im Hintergrund noch ein Test, Build oder Prüflauf der Sitzung läuft. Die KI rechnet auf fremden Servern, das Deployment hängt am Netz: beides wird durch "
               "einen stärkeren Rechner nicht schneller. Untere Zahl: nur Tests und Builds. Obere Zahl: auch die übrigen Befehle.")
 
 
@@ -909,7 +909,9 @@ def agent(day, speed, wishes):
     factor = next((u["factor"] for spec, u in speed["items"] if spec is pick), None) if speed else None
     saved = agent_time.on_another(sums, factor) if factor else None
     rows = [(AGENT_LABELS[kind], sums[kind], sums[kind] / whole, saved and saved[kind]) for kind in AGENT_LABELS if sums[kind] >= 60]
-    out = {"rows": rows, "whole": whole, "title": f"Worauf die KI-Sitzungen warten ({day - dt.timedelta(days=AGENT_DAYS - 1):%d.%m.} bis {day:%d.%m.})", "gain": None}
+    clock = [(d["waited"], d["there"]) for d in (days.get(day), *days.values()) if d and "waited" in d]
+    out = {"rows": rows, "whole": whole, "title": f"Worauf die KI-Sitzungen warten ({day - dt.timedelta(days=AGENT_DAYS - 1):%d.%m.} bis {day:%d.%m.})", "gain": None,
+           "clock": (clock[0], tuple(sum(c[i] for c in clock[1:]) for i in (0, 1))) if clock else None}
     if saved:
         low, high = (sum(s[i] for s in saved.values()) for i in (0, 1))
         out["gain"] = (f'Mit {pick["name"]}, {pick["chip"]}: {between(low, high, span)} weniger, '
@@ -923,8 +925,31 @@ def agent_saving(saved):
     return "bleibt gleich" if saved[1] < 30 else f"spart {between(*saved, span)}" if saved[0] >= 30 else f"spart bis zu {span(saved[1])}"
 
 
+CLOCK_NOTE = ("Nach der Uhr: mindestens eine KI-Sitzung stand still, weil ein Test, Build oder Prüflauf lief, auch im Hintergrund oder in der Warteschlange. "
+              "Gleichzeitige Sitzungen zählen einmal. „Während du gearbeitet hast“ heißt: höchstens zehn Minuten vor oder nach einer Eingabe von dir.")
+
+
+def clock_text(clock):
+    (one, there), (week, week_there) = clock
+    return (f"Sitzungen warteten auf Tests: {span(one)}, davon {span(there)}, während du gearbeitet hast. "
+            f"In {AGENT_DAYS} Tagen: {span(week)}, davon {span(week_there)}.")
+
+
+def clock_html(a):
+    """The first thing in mail and PDF: how long tests really held up the work."""
+    if not (a and a["clock"]):
+        return ""
+    (one, there), (week, week_there) = a["clock"]
+    return (f'<p style="margin:0 0 14px;padding:10px 12px;border:1px solid #d9534f;border-radius:8px">Auf Tests gewartet, während du gearbeitet hast: '
+            f'<b style="font-size:20px;color:#b52b27">{html.escape(span(there))}</b><br>über den ganzen Tag <b>{html.escape(span(one))}</b>, '
+            f'in {AGENT_DAYS} Tagen <b>{html.escape(span(week))}</b>, davon {html.escape(span(week_there))}, während du gearbeitet hast'
+            f'<br><span style="color:#555;font-size:12px">{html.escape(CLOCK_NOTE)}</span></p>')
+
+
 def agent_plain(a):
     out = [a["title"], "-" * 60]
+    if a["clock"]:
+        out += [clock_text(a["clock"]), CLOCK_NOTE, ""]
     for label, seconds, share, saved in a["rows"]:
         out.append(f"  {label}: {span(seconds)} ({de(100 * share, 0)} %)" + (f", {agent_saving(saved)}" if saved else ""))
     return "\n".join(out + ([a["gain"]] if a["gain"] else []) + ["", AGENT_NOTE])
@@ -964,7 +989,7 @@ def waited_text(day):
     return span(today), f"{span(total)} seit {since:%d.%m., %H:%M} Uhr"
 
 
-WAITED_NOTE = "Zählt nur, wenn ein Test oder Build lief und du in den letzten zwei Minuten Maus oder Tastatur benutzt hast. Gleichzeitige Läufe zählen einmal."
+WAITED_NOTE = "Untergrenze: zählt nur, wenn ein Test oder Build lief und du in den letzten zwei Minuten Maus oder Tastatur benutzt hast. Gleichzeitige Läufe zählen einmal."
 
 
 def waited_html(day):
@@ -1117,6 +1142,7 @@ def report_html(day, machine, rows, summary, pairs, report, g, wish=None, wait=N
            f'<p class="sub">{esc(machine.get("host", ""))} · {esc(machine.get("model", "?"))} · {esc(machine.get("chip", "?"))} · {esc(str(machine.get("ncpu", "?")))} Kerne · {de(installed_gb, 0)} GB</p>',
            '<div class="tiles">' + "".join(f'<div class="tile"><span>{esc(label)}</span><b>{esc(value)}</b><small>{esc(extra)}</small></div>' for value, label, extra in tiles) + "</div>"]
 
+    out.append(clock_html(sessions))
     if speed:
         out.append(speed_html(speed, pdf=True))
     if wish:
@@ -1315,7 +1341,7 @@ def build(day):
                     f'<td style="padding:4px 0">{html.escape(text)}</td></tr>' for label, text in pairs)
     rich = (f'<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;font-size:14px;color:#1a1a1a;max-width:860px">'
             f'<h2 style="margin:0 0 12px">{html.escape(title)}</h2>'
-            + waited_html(day)
+            + (clock_html(sessions) or waited_html(day))
             + (speed_html(speed) if speed else "")
             + (candidates_mail_html(wish) if wish else "")
             + f'<table style="border-collapse:collapse;font-size:14px">{table}</table>'
